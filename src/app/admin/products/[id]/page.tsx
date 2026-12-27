@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { db } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
 import { ProductForm } from "@/components/admin/ProductForm";
+import { ProductCategoryOnly } from "@/components/admin/ProductCategoryOnly";
 import { updateProduct } from "@/lib/actions/admin-products";
 import { PageHeader, Panel } from "@/components/ui/Panel";
 import { getAllCategories } from "@/lib/categories";
@@ -35,14 +36,20 @@ export default async function EditProductPage({
   if (!product) notFound();
 
   const boundAction = updateProduct.bind(null, id);
+  const categories = await getAllCategories();
+  const categoryRevision = JSON.stringify([product.categorySlug, product.categories.map(c => c.categorySlug).sort()]);
 
   return (
     <div>
       <PageHeader eyebrow="Catalog" title="상품 수정" description={product.name} />
+      <div className="mb-6">
+        <ProductCategoryOnly productId={product.id} current={product.categorySlug} categories={categories} />
+      </div>
       <ProductForm
+        key={categoryRevision}
         action={boundAction}
         backHref={backHref}
-        categories={await getAllCategories()}
+        categories={categories}
         product={{
           id: product.id,
           name: product.name,
