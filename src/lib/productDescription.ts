@@ -18,6 +18,8 @@
  * 통째로 날아간다.
  */
 
+import { SUPPLIER_LINK_PILOT_MARKER } from "./supplierLinkPilot";
+
 /** `[원본] …` — 수집 원본 주소 */
 const SOURCE_LINE = /^\[원본\]\s/;
 
@@ -31,7 +33,7 @@ const COST_LINE = /^\[[^\]]*참고가\]/;
 
 const isInternal = (line: string): boolean => {
   const t = line.trim();
-  return SOURCE_LINE.test(t) || COST_LINE.test(t);
+  return SOURCE_LINE.test(t) || COST_LINE.test(t) || t === SUPPLIER_LINK_PILOT_MARKER;
 };
 
 /** 줄 단위로 가른다. CRLF 도 받는다 */
@@ -42,9 +44,9 @@ const lines = (description: string): string[] =>
  * 손님에게 보여줄 설명. 내부 메모 줄을 빼고, 남은 빈 줄을 정리한다.
  * 메모를 빼면서 생긴 연속 빈 줄을 그대로 두면 본문 아래에 허공이 남는다.
  */
-export function publicDescription(description: string): string {
+export function publicDescription(description: string, hideImportedSupplierPrice = false): string {
   return lines(description)
-    .filter((l) => !isInternal(l))
+    .filter((l) => !isInternal(l) && !(hideImportedSupplierPrice && /^\s*공급가[ \t]*[:：]/.test(l)))
     .map((l) => l.trimEnd())
     .join("\n")
     .replace(/\n{3,}/g, "\n\n") // 세 줄 이상 빈 줄은 한 칸으로

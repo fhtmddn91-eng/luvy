@@ -15,6 +15,8 @@ import { depositGapLabel, elapsedLabel } from "@/lib/deposit";
 import { paymentMethodLabel } from "@/lib/paymentMethods";
 import { orderDiscountAmount, discountLabel } from "@/lib/discount";
 import { fullAddress } from "@/lib/address";
+import { SUPPLIER_LINK_PILOT_MARKER, hasSupplierLinkPilot, pilotSupplierLink } from "@/lib/supplierLinkPilot";
+import { SupplierLinkPilot } from "@/components/admin/SupplierLinkPilot";
 
 const dateFmt = (d: Date) =>
   new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeStyle: "short" }).format(d);
@@ -27,6 +29,11 @@ export default async function AdminOrderDetailPage({ params }: { params: Promise
     include: { items: true, user: true, payment: true },
   });
   if (!order) notFound();
+  const pilotProducts = await db.product.findMany({
+    where: { id: { in: [...new Set(order.items.map(i => i.productId))] }, description: { contains: SUPPLIER_LINK_PILOT_MARKER } },
+    select: { id: true, sourceUrl: true, sourceId: true, description: true },
+  });
+  const pilotSources = new Map(pilotProducts.filter(p => hasSupplierLinkPilot(p.description)).map(p => [p.id, pilotSupplierLink(p)]));
   const discountAmount = orderDiscountAmount(order.items);
 
   const shipment = { courier: order.courier, trackingNo: order.trackingNo };
@@ -65,7 +72,7 @@ export default async function AdminOrderDetailPage({ params }: { params: Promise
             <ul className="space-y-3 text-[14px]">
               {order.items.map((i) => (
                 <li key={i.id} className="flex justify-between gap-3">
-                  <span className="min-w-0">
+                  <div className="min-w-0">
                     <span className="text-[12px] font-semibold text-brand-500">{i.brand}</span>
                     {/* 품번 — 창고에서 물건을 집을 때 보는 값이라 상품명 옆에 붙인다 */}
                     {i.sku && (
@@ -76,7 +83,8 @@ export default async function AdminOrderDetailPage({ params }: { params: Promise
                     <span className="block truncate text-ink-soft">
                       {i.name}{i.optionName ? ` (${i.optionName})` : ""} × {i.quantity} ({won(i.unitPrice)})
                     </span>
-                  </span>
+                    {pilotSources.has(i.productId) && <SupplierLinkPilot source={pilotSources.get(i.productId) ?? null} optionName={i.optionName} quantity={i.quantity} />}
+                  </div>
                   <span className="shrink-0 font-semibold text-ink-deep">{won(i.lineTotal)}</span>
                 </li>
               ))}

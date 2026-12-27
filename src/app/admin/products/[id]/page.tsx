@@ -8,6 +8,8 @@ import { PageHeader, Panel } from "@/components/ui/Panel";
 import { getAllCategories } from "@/lib/categories";
 import { ProductAssetsManager } from "@/components/admin/ProductAssetsManager";
 import { safeAdminReturnPath } from "@/lib/adminReturnPath";
+import { hasSupplierLinkPilot, pilotSupplierLink } from "@/lib/supplierLinkPilot";
+import { SupplierLinkPilot } from "@/components/admin/SupplierLinkPilot";
 
 export default async function EditProductPage({
   params,
@@ -42,6 +44,7 @@ export default async function EditProductPage({
   return (
     <div>
       <PageHeader eyebrow="Catalog" title="상품 수정" description={product.name} />
+      {hasSupplierLinkPilot(product.description) && <div className="mb-6"><SupplierLinkPilot source={pilotSupplierLink(product)} /></div>}
       <div className="mb-6">
         <ProductCategoryOnly productId={product.id} current={product.categorySlug} categories={categories} />
       </div>
