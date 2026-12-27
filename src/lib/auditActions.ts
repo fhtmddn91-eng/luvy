@@ -33,6 +33,7 @@ export const AUDIT_ACTIONS = {
   PRODUCT_CREATE: "상품 등록",
   PRODUCT_UPDATE: "상품 수정",
   PRODUCT_CATEGORY_ONLY: "상품 카테고리만 변경",
+  PRODUCT_NAME_ONLY: "상품명만 수정",
   PRODUCT_DELETE: "상품 삭제",
   PRODUCT_STATUS: "상품 판매/숨김 전환",
   PRODUCT_IMPORT: "1688 상품 수집",
@@ -84,7 +85,7 @@ export const AUDIT_GROUPS: { key: string; label: string; actions: AuditAction[] 
     key: "product",
     label: "상품",
     actions: [
-      "PRODUCT_CREATE", "PRODUCT_UPDATE", "PRODUCT_CATEGORY_ONLY", "PRODUCT_DELETE",
+      "PRODUCT_CREATE", "PRODUCT_UPDATE", "PRODUCT_CATEGORY_ONLY", "PRODUCT_NAME_ONLY", "PRODUCT_DELETE",
       "PRODUCT_STATUS", "PRODUCT_IMPORT", "IMPORT_JOB_DELETE", "ASSET_ADD", "ASSET_DELETE",
       "ASSET_KIND", "ASSET_TRANSLATE", "CATEGORY_CREATE", "CATEGORY_DELETE",
     ],
