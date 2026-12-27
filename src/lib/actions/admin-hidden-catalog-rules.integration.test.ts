@@ -1,0 +1,33 @@
+import {afterAll,beforeAll,describe,it,expect,vi} from "vitest";
+const config=vi.hoisted(()=>{const url=process.env.HIDDEN_CATALOG_TEST_URL;return {url,ok:url==="postgresql://pilot@127.0.0.1:55444/postgres"};});
+const auth=vi.hoisted(()=>({allowed:true}));
+vi.mock("@/lib/auth",()=>({requireAdmin:async()=>{if(!auth.allowed)throw Error("DENIED");return{id:"qa-admin",email:"qa@example.invalid",role:"ADMIN",companyName:"QA"};}}));
+vi.mock("next/cache",()=>({revalidatePath:()=>{}}));
+vi.mock("@/lib/db",async()=>{const {PrismaClient}=await import("@prisma/client");return {db:config.ok?new PrismaClient({datasourceUrl:config.url}):null};});
+import {db} from "@/lib/db";
+import {previewHiddenCatalog,applyHiddenCatalog} from "./admin-hidden-catalog-rules";
+const rows=()=>db.product.findMany({orderBy:{id:"asc"},include:{priceTiers:{orderBy:{id:"asc"}},options:{orderBy:{id:"asc"}},categories:{orderBy:{categorySlug:"asc"}},assets:{orderBy:{id:"asc"}}}});
+const preview=async()=>{const q=await previewHiddenCatalog();if(!q.plans)throw Error(q.error);return q;};
+let activeBefore:unknown;
+describe.skipIf(!config.ok)("isolated synthetic 520-row PostgreSQL hidden-catalog",()=>{
+ beforeAll(async()=>{
+  expect(await db.product.count()).toBe(0);
+  await db.category.create({data:{slug:"qa-parent",name:"QA parent"}});
+  await db.category.create({data:{slug:"qa-leaf",name:"QA leaf",parentSlug:"qa-parent"}});
+  await db.product.createMany({data:Array.from({length:520},(_,i)=>{
+   const no=900000000+i,url="https://0625.co.kr/product/detail.html?product_no="+no;
+   return {id:"qa-"+String(i).padStart(3,"0"),name:"QA "+i,brand:"미정",sku:i<166?"A"+(i+1):null,categorySlug:"qa-leaf",status:i<166?"ACTIVE":"HIDDEN",publishRequestedAt:i>=518?new Date("2026-12-26T00:00:00Z"):null,description:"[상품 정보]\n상품명: QA 원본 "+i+"\n권장판매가: 27,900원\n공급가: 9,500원\n[원본] "+url+"\n[러브몰 참고가] 9,500원 (매입가)",sourceUrl:url,sourceId:"lovemall:"+no,basePrice:i<166?20000:0,image:"/qa.png",stock:i<166?3:0,trackStock:false};
+  })});
+  await db.productCategory.createMany({data:Array.from({length:520},(_,i)=>({productId:"qa-"+String(i).padStart(3,"0"),categorySlug:"qa-leaf"}))});
+  await db.productAsset.createMany({data:Array.from({length:520},(_,i)=>({productId:"qa-"+String(i).padStart(3,"0"),kind:"DETAIL",url:"/qa-detail.png"}))});
+  await db.priceTier.createMany({data:[{productId:"qa-001",minQty:1,unitPrice:19000},{productId:"qa-167",minQty:1,unitPrice:2000},{productId:"qa-516",minQty:1,unitPrice:100},{productId:"qa-516",minQty:10,unitPrice:90}]});
+  await db.productOption.create({data:{productId:"qa-517",name:"QA option",unitPrice:3000}});
+  activeBefore=(await rows()).filter(p=>p.status==="ACTIVE");
+ },30000);
+ afterAll(async()=>{await db?.$disconnect();});
+ it("admin-only read/writes; active excluded; backup exact",async()=>{auth.allowed=false;await expect(previewHiddenCatalog()).rejects.toThrow("DENIED");await expect(applyHiddenCatalog("a".repeat(64),["qa-166"])).rejects.toThrow("DENIED");auth.allowed=true;const q=await preview();expect(q.total).toBe(520);expect(q.active).toBe(166);expect(q.hidden).toBe(354);expect(q.backup).toHaveLength(354);expect(q.plans.every(p=>p.status==="HIDDEN")).toBe(true);expect(q.priced).toBe(352);expect(await db.auditLog.count()).toBe(0);});
+ it("stale token, active ID, duplicate ID, oversized requests blocked",async()=>{const q=await preview();expect(await applyHiddenCatalog(q.token,["qa-001"])).toHaveProperty("error");expect(await applyHiddenCatalog(q.token,["qa-166","qa-166"])).toHaveProperty("error");expect(await applyHiddenCatalog(q.token,q.plans.slice(0,81).map(r=>r.id))).toHaveProperty("error");await db.product.update({where:{id:"qa-166"},data:{brand:"QA concurrent"}});const s=await rows();expect(await applyHiddenCatalog(q.token,["qa-166"])).toHaveProperty("error");expect(await rows()).toEqual(s);});
+ it("audit failure rolls back every selected item incl newly created tier",async()=>{const q=await preview(),s=await rows();await db.$executeRawUnsafe("CREATE FUNCTION qa_fail_hidden() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'qa fail'; END; $$");await db.$executeRawUnsafe('CREATE TRIGGER qa_fail_hidden BEFORE INSERT ON "AuditLog" FOR EACH ROW EXECUTE FUNCTION qa_fail_hidden()');try{expect(await applyHiddenCatalog(q.token,q.plans.slice(0,5).map(r=>r.id))).toHaveProperty("error");expect(await rows()).toEqual(s);expect(await db.auditLog.count()).toBe(0);}finally{await db.$executeRawUnsafe('DROP TRIGGER qa_fail_hidden ON "AuditLog"');await db.$executeRawUnsafe("DROP FUNCTION qa_fail_hidden()");}});
+ it("five-product pilot real commit, exact price, no publication, assets/options untouched",async()=>{const q=await preview(), before=await rows(),ids=q.plans.slice(0,5).map(r=>r.id);expect(await applyHiddenCatalog(q.token,ids)).toEqual({saved:5,priceWrites:5,hidden:354,active:166});const after=await rows();expect(after.filter(p=>p.status==="ACTIVE")).toEqual(activeBefore);for(const id of ids){const p=after.find(p=>p.id===id)!,b=before.find(p=>p.id===id)!;expect(p).toMatchObject({status:"HIDDEN",publishRequestedAt:null,brand:"기타 브랜드",basePrice:27900,stock:b.stock,trackStock:b.trackStock,assets:b.assets,options:b.options,categories:b.categories});expect(p.priceTiers).toHaveLength(1);expect(p.priceTiers[0].unitPrice).toBe(13400);expect(p.description).toContain("[도매처 링크 관리 TEST]");}expect(await applyHiddenCatalog(q.token,ids)).toHaveProperty("error");});
+ it("remaining 349 records in guarded 80-row batches; no deletion, active unaffected, option/tier holds and pending cleared",async()=>{const orig=await rows();let n=0;for(let i=0;i<10;i++){const q=await preview(),ids=q.plans.filter(r=>r.changed).slice(0,80).map(r=>r.id);if(!ids.length)break;const result=await applyHiddenCatalog(q.token,ids);if(!("saved" in result))throw Error(result.error);expect(result.saved).toBe(ids.length);n+=ids.length;}expect(n).toBe(349);const final=await rows();expect(final).toHaveLength(520);expect(final.filter(p=>p.status==="ACTIVE")).toEqual(activeBefore);const hidden=final.filter(p=>p.status==="HIDDEN");expect(hidden.length).toBe(354);expect(hidden.every(p=>p.brand==="기타 브랜드"&&p.publishRequestedAt===null&&p.sku!==null&&p.stock===0)).toBe(true);expect(new Set(final.map(p=>p.sku)).size).toBe(520);for(const id of ["qa-516","qa-517"]){const old=orig.find(p=>p.id===id)!,cur=final.find(p=>p.id===id)!;expect(cur.priceTiers).toEqual(old.priceTiers);expect(cur.options).toEqual(old.options);expect(cur.basePrice).toBe(old.basePrice);}expect((await preview()).changed).toBe(0);expect(await db.auditLog.count({where:{action:"HIDDEN_CATALOG_RULES"}})).toBe(354);},90000);
+});
