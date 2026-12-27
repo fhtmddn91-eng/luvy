@@ -8,6 +8,7 @@ import { isPlaceholderBrand, BLOCKING_TRANSLATE_STATUSES } from "@/lib/productPu
 import { paginate, pageWindow, PER_PAGE_CHOICES } from "@/lib/pagination";
 import { ProductCategoryBatch } from "@/components/admin/ProductCategoryBatch";
 import { ProductNameBatch } from "@/components/admin/ProductNameBatch";
+import { HiddenCatalogBatch } from "@/components/admin/HiddenCatalogBatch";
 import { ProductThumb } from "@/components/product/ProductThumb";
 import { stockLabel, stockState } from "@/lib/stock";
 import {
@@ -98,6 +99,7 @@ export default async function AdminProductsPage({
 
  <div className="mb-4"><ProductCategoryBatch categories={cats} /></div>
  <div className="mb-4"><ProductNameBatch /></div>
+ <div className="mb-4"><HiddenCatalogBatch /></div>
 
  <form className="rise rise-1 mb-4" action="/admin/products">
  <div className="relative max-w-sm">
