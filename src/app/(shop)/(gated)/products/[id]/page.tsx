@@ -9,6 +9,7 @@ import { getMoq, hasPrice, resolveUnitPrice, memberUnitPrice } from "@/lib/prici
 import { getMemberDiscountBp } from "@/lib/memberDiscount";
 import { discountLabel } from "@/lib/discount";
 import { publicDescription } from "@/lib/productDescription";
+import { hasSupplierLinkPilot } from "@/lib/supplierLinkPilot";
 import { won } from "@/lib/format";
 import { AssetDownloads } from "@/components/product/AssetDownloads";
 import { ProductGallery } from "@/components/product/ProductGallery";
@@ -82,9 +83,9 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
            * publicDescription: 수집 파이프라인이 붙인 원본 주소·매입 원가를 걷어낸다.
            * 줄바꿈을 살리면 그 두 줄이 또렷하게 드러나므로 반드시 함께 가야 한다.
            */}
-          {publicDescription(product.description) && (
+          {publicDescription(product.description, hasSupplierLinkPilot(product.description)) && (
             <p className="mt-4 whitespace-pre-line text-[15px] leading-relaxed text-ink-soft">
-              {publicDescription(product.description)}
+              {publicDescription(product.description, hasSupplierLinkPilot(product.description))}
             </p>
           )}
 
