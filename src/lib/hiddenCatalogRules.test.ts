@@ -1,0 +1,16 @@
+import {describe,it,expect} from "vitest";
+import {planHiddenCatalog,marginAt,suggestedWholesale,type RuleRow} from "./hiddenCatalogRules";
+const cats=[{slug:"qa-parent",parentSlug:null,active:true},{slug:"qa-leaf",parentSlug:"qa-parent",active:true}];
+const p=(i:number,patch:Partial<RuleRow>={}):RuleRow=>{
+ const no=900000000+i,url="https://0625.co.kr/product/detail.html?product_no="+no;
+ return {id:"qa-"+String(i).padStart(3,"0"),name:"기존 QA "+i,brand:"미정",sku:null,status:"HIDDEN",publishRequestedAt:null,categorySlug:"qa-leaf",description:"[상품 정보]\n상품명: QA 원본 "+i+"\n권장판매가: 27,900원\n공급가: 9,500원\n[원본] "+url+"\n[러브몰 참고가] 9,500원 (매입가)",image:"/qa.png",basePrice:0,stock:0,trackStock:false,sourceUrl:url,sourceId:"lovemall:"+no,priceTiers:[],options:[],categories:[{categorySlug:"qa-leaf"}],assets:[{id:"asset-"+i,kind:"DETAIL",url:"/qa-detail.png",translateStatus:null}],...patch};
+};
+describe("hidden-only fixed registration rules",()=>{
+ it("matches known pilot arithmetic exactly and rounds up100",()=>{expect(suggestedWholesale(10450)).toMatchObject({sale:13400,net:2016,pg:442,vat:268,reserve:224});expect(marginAt(10450,13400).margin).toBeCloseTo(.1504,4);});
+ it("preserves active records and allocates unique uppercase SKUs across 354 hidden",()=>{const rows=Array.from({length:520},(_,i)=>p(i,i<166?{status:"ACTIVE",sku:"a"+(i+1)}:{}));const plans=planHiddenCatalog(rows,cats);expect(plans.length).toBe(354);expect(plans[0].nextSku).toBe("A167");expect(new Set(plans.map(r=>r.nextSku)).size).toBe(354);expect(plans.every(x=>x.id>="qa-166"&&x.nextWholesale===13400&&x.nextRetail===27900)).toBe(true);});
+ it("never writes a guessed price or name on missing/inconsistent source",()=>{const r=p(1,{sourceId:"lovemall:123",name:"existing"}),q=planHiddenCatalog([r],cats)[0];expect(q.nextWholesale).toBeNull();expect(q.nextName).toBe("existing");expect(q.nextSku).toBeNull();expect(q.addLink).toBe(false);});
+ it("duplicate source held without deleting or merging",()=>{const a=p(1),b={...a,id:"other",sourceId:null};const q=planHiddenCatalog([a,b],cats);expect(q.every(x=>x.nextWholesale===null&&x.holds.includes("도매처 원본번호 중복"))).toBe(true);});
+ it("keeps option prices and quantity-tier schedules for manual review",()=>{const q=planHiddenCatalog([p(1,{options:[{id:"qa",name:"QA",unitPrice:1000,stock:0,trackStock:false,active:true}]}),p(2,{priceTiers:[{id:"a",minQty:1,unitPrice:1},{id:"b",minQty:10,unitPrice:1}]})],cats);expect(q.every(x=>x.nextWholesale===null)).toBe(true);});
+ it("holds unsupported retail/cost, missing category/image, stock and pending publication",()=>{const a=p(1,{description:p(1).description.replace("27,900원","1,000원"),categorySlug:"qa-parent",image:"",assets:[],stock:3,publishRequestedAt:"2026-01-01T00:00:00Z"});const q=planHiddenCatalog([a],cats)[0];expect(q.nextWholesale).toBeNull();expect(q.holds).toEqual(expect.arrayContaining(["세부 카테고리 확인 필요","대표 이미지 확인 필요","상세 이미지 확인 필요","자체재고/추적 상태 확인 필요","이전 판매전환 예약 제거 대상","목표 마진 도매가가 권장가 초과"]));});
+ it("keeps SKU and price if source values conflict, no inferred shipping or option",()=>{const a=p(1,{sku:"A900",description:p(1).description+"\n공급가: 1,000원"});const q=planHiddenCatalog([a],cats)[0];expect(q.nextSku).toBe("A900");expect(q.nextWholesale).toBeNull();expect(q.holds).toContain("원본 공급가/권장가 불명확");});
+});
