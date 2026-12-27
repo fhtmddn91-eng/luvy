@@ -2,7 +2,7 @@
 
 import {useState,useTransition} from "react";
 import {useRouter} from "next/navigation";
-import {Panel,btnPrimary} from "@/components/ui/Panel";
+import {btnPrimary} from "@/components/ui/Panel";
 import {areaCls,errorCls} from "@/components/ui/form";
 import {previewProductNames,applyProductNames,type NameBatchRow,type NamePreview} from "@/lib/actions/admin-product-name-only";
 import {IMPORTED_GENERIC_NAME} from "@/lib/productNameCorrection";
@@ -45,7 +45,12 @@ export function ProductNameBatch(){
       }catch{setPreviews([]);setMessage("상품명 저장 응답을 확인하지 못했습니다. 다시 저장하기 전에 실제 상품명을 확인해주세요.");}
     });
   }
-  return <Panel title="상품명만 일괄 수정 (상세 상품명 기준, 최대 30개)">
+  return <details className="border border-hairline bg-white" data-testid="name-batch-collapsible">
+    <summary className="cursor-pointer px-5 py-4 text-[13px] font-bold text-ink-deep sm:px-6">
+      상품명만 일괄 수정 (상세 상품명 기준, 최대 30개)
+      <span className="ml-3 text-[11px] font-normal text-muted">{pending?"처리 중…":count>0?`${count}개 저장 완료`:message?"확인 필요":"클릭하여 펼치기 / 접기"}</span>
+    </summary>
+    <div className="border-t border-hairline px-5 py-5 sm:px-6">
     <p className="text-sm mb-2">숨김 상태·권장 판매가 0원·판매 전환 요청 없음인 상품 중 공통 사이트 제목이 잘못 저장된 상품 전용입니다. 상세 설명의 상품명: 항목과 새 상품명이 정확히 일치해야 저장됩니다. 카테고리·가격·재고·품번·이미지·상세·옵션·판매상태는 그대로 유지됩니다. 한 건이라도 오류가 있으면 이번 묶음 전체를 저장하지 않습니다.</p>
     <label htmlFor="name-batch-input">상품명 수정용 JSON (상품 ID / 기존 상품명 / 새 상품명)</label>
     <textarea id="name-batch-input" className={areaCls} rows={5} disabled={pending}
@@ -62,5 +67,6 @@ export function ProductNameBatch(){
     </div>}
     {message&&<p role="alert" className={errorCls}>{message}</p>}
     {count>0&&<p role="status">{count}개 상품명 변경 저장 완료</p>}
-  </Panel>;
+    </div>
+  </details>;
 }

@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { previewProductCategories, applyProductCategories, type CategoryPreview } from "@/lib/actions/admin-product-category-only";
-import { Panel, btnPrimary } from "@/components/ui/Panel";
+import { btnPrimary } from "@/components/ui/Panel";
 import { areaCls, errorCls } from "@/components/ui/form";
 
 type Category = {slug: string; name: string; parentSlug: string|null; active: boolean};
@@ -58,7 +58,12 @@ export function ProductCategoryBatch({ categories }: {categories: Category[]}) {
       }catch{setPreviews([]);setMessage("저장 응답을 확인하지 못했습니다. 다시 저장하기 전에 상품 카테고리를 확인해주세요.");}
     });
   }
-  return <Panel title="숨김·권장 판매가 0원 카테고리 일괄 변경 (최대 30개)">
+  return <details className="border border-hairline bg-white" data-testid="category-batch-collapsible">
+    <summary className="cursor-pointer px-5 py-4 text-[13px] font-bold text-ink-deep sm:px-6">
+      숨김·권장 판매가 0원 카테고리 일괄 변경 (최대 30개)
+      <span className="ml-3 text-[11px] font-normal text-muted">{pending?"처리 중…":count>0?`${count}개 저장 완료`:message?"확인 필요":"클릭하여 펼치기 / 접기"}</span>
+    </summary>
+    <div className="border-t border-hairline px-5 py-5 sm:px-6">
     <p className="text-sm mb-2">숨김 상태·권장 판매가 0원·판매 전환 요청 없음인 상품 전용입니다. 가격이 정해졌거나 판매중인 상품은 개별 상품의 카테고리만 변경 기능을 사용하세요. 상품 ID, 현재 대표 slug, 새 대표 slug를 한 줄씩 붙여넣거나 JSON 배열을 입력하세요. 가격·재고·판매상태와 기존 추가 카테고리는 유지됩니다. 오류가 한 건이라도 있으면 이번 묶음의 변경을 저장하지 않습니다.</p>
     <details className="mb-2"><summary>활성 카테고리 slug 보기</summary>
       <ul className="text-sm">{categories.filter(c=>c.active&&(!c.parentSlug||categories.some(p=>p.slug===c.parentSlug&&p.active))).map(c=><li key={c.slug}>{label(c.slug)}</li>)}</ul>
@@ -78,5 +83,6 @@ export function ProductCategoryBatch({ categories }: {categories: Category[]}) {
     </div>}
     {message&&<p role="alert" className={errorCls}>{message}</p>}
     {count>0&&<p role="status">{count}개 카테고리 변경 저장 완료</p>}
-  </Panel>;
+    </div>
+  </details>;
 }
