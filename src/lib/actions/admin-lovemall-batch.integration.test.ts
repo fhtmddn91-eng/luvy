@@ -7,6 +7,7 @@ vi.mock("@/lib/db",async()=>{const{PrismaClient}=await import("@prisma/client");
 import {db} from "@/lib/db";
 import {previewVerifiedLovemallImport,commitVerifiedLovemallImport} from "./admin-lovemall-batch";
 import {readLovemallReview,lovemallVerificationKey} from "@/lib/lovemallPublishGuard";
+import {hiddenReviewSnapshot} from "@/lib/adminHiddenReview";
 import {publicDescription} from "@/lib/productDescription";
 import {loadVerifiedLovemallImage,verifiedLovemallImageUrl} from "@/lib/import/lovemallBatchImages";
 import type {VerifiedLovemallInput} from "@/lib/import/lovemallBatchPlan";
@@ -48,6 +49,8 @@ describe.skipIf(!config.ok)("isolated PostgreSQL verified hidden import",()=>{
   expect(await counts()).toEqual(before);expect(p.readyCount).toBe(2);expect(p.plan.map(x=>x.ready&&x.sku)).toEqual(["A551","A552"]);
   const r=await commitVerifiedLovemallImport(data,p.token);expect(r).toMatchObject({saved:2,active:1,hidden:2,total:3});if(!("saved" in r))throw Error(r.error);
   for(let i=0;i<2;i++){const x=await db.product.findUniqueOrThrow({where:{id:r.inserted[i].id},include:{options:true,priceTiers:true,assets:true,categories:true}});expect(x).toMatchObject({status:"HIDDEN",publishRequestedAt:null,stock:0,trackStock:false,name:data[i].name,basePrice:27900,brand:"기타 브랜드",sourceId:"lovemall:"+data[i].sourceNo,priceTiers:[{minQty:1,unitPrice:13400}],categories:[{categorySlug:"batch-leaf"}]});expect(x.assets.length).toBe(2);expect(x.options.length).toBe(i===0?1:0);if(i===0)expect(x.options[0]).toMatchObject({name:"일반포장",unitPrice:0,stock:0,trackStock:false});expect((await readLovemallReview(db,x.id))?.review.ready).toBe(true);expect(publicDescription(x.description,true)).not.toMatch(/공급가|0625\.co\.kr|참고가|TEST/);}
+  const listReview=await db.$transaction(async tx=>hiddenReviewSnapshot(tx,"",await tx.category.findMany(),Date.now()),{isolationLevel:"RepeatableRead"});
+  expect(listReview.verifiedIds.sort()).toEqual(r.inserted.map(x=>x.id).sort());
   expect(await db.product.findUniqueOrThrow({where:{id:old.id}})).toEqual(existing);expect(await counts()).toEqual([3,4,5,2,2]);
  });
  it("denies unauthenticated or changed admin; stale, replay and malformed requests leave all records unchanged",async()=>{
