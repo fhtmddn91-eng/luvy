@@ -6,7 +6,8 @@ import { requireAdmin } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
 import { planHiddenCatalog, RULESET, type RuleRow } from "@/lib/hiddenCatalogRules";
 import { SUPPLIER_LINK_PILOT_MARKER } from "@/lib/supplierLinkPilot";
-const MAX_ROWS=2000, MAX_BATCH=80;
+import { ADMIN_CATALOG_MAX_ROWS as MAX_ROWS, assertCompleteCatalog } from "@/lib/catalogCapacity";
+const MAX_BATCH=80;
 const select={id:true,name:true,brand:true,sku:true,status:true,publishRequestedAt:true,categorySlug:true,description:true,image:true,basePrice:true,stock:true,trackStock:true,sourceUrl:true,sourceId:true,
  priceTiers:{select:{id:true,minQty:true,unitPrice:true},orderBy:{id:"asc"}},
  options:{select:{id:true,name:true,unitPrice:true,trackStock:true,stock:true,active:true},orderBy:{id:"asc"}},
@@ -15,7 +16,7 @@ const select={id:true,name:true,brand:true,sku:true,status:true,publishRequested
 } satisfies Prisma.ProductSelect;
 async function snapshot(tx:Prisma.TransactionClient){
  const products=await tx.product.findMany({take:MAX_ROWS+1,orderBy:{id:"asc"},select});
- if(products.length>MAX_ROWS)throw Error("LIMIT");
+ assertCompleteCatalog(products);
  const rows:RuleRow[]=products.map(r=>({...r,publishRequestedAt:r.publishRequestedAt?.toISOString()??null}));
  const cats=await tx.category.findMany({select:{slug:true,parentSlug:true,active:true},orderBy:{slug:"asc"}});
  return {rows,cats};
