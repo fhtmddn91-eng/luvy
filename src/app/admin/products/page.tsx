@@ -10,6 +10,7 @@ import { PRODUCT_LIST_FILTERS, parseProductListFilter, productListWhere, product
 import { ProductCategoryBatch } from "@/components/admin/ProductCategoryBatch";
 import { ProductNameBatch } from "@/components/admin/ProductNameBatch";
 import { HiddenCatalogBatch } from "@/components/admin/HiddenCatalogBatch";
+import { VerifiedGeneralPackingBatch } from "@/components/admin/VerifiedGeneralPackingBatch";
 import { ProductThumb } from "@/components/product/ProductThumb";
 import { stockLabel, stockState } from "@/lib/stock";
 import {
@@ -95,6 +96,7 @@ export default async function AdminProductsPage({
  <div className="mb-4"><ProductCategoryBatch categories={cats} /></div>
  <div className="mb-4"><ProductNameBatch /></div>
  <div className="mb-4"><HiddenCatalogBatch /></div>
+ <div className="mb-4"><VerifiedGeneralPackingBatch /></div>
 
  <nav aria-label="상품 상태 필터" className="rise rise-1 mb-3 flex flex-wrap items-center gap-2">
  {PRODUCT_LIST_FILTERS.map(({ value, label }) => (
