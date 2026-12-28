@@ -8,7 +8,8 @@ import { revalidatePath } from "next/cache";
 import type { Prisma } from "@prisma/client";
 
 type Input = { id: string; sourceNo: string };
-const MAX_BATCH = 80, MAX_CATALOG = 2000, PACK = "일반포장";
+import { ADMIN_CATALOG_MAX_ROWS as MAX_CATALOG, assertCompleteCatalog } from "@/lib/catalogCapacity";
+const MAX_BATCH = 80, PACK = "일반포장";
 const RULE = "VERIFIED_GENERAL_PACKING_ONLY_V1";
 const newOption = { name: PACK, unitPrice: 0, stock: 0, trackStock: false, sortOrder: 0, active: true } as const;
 const validInput = (value: unknown): value is Input[] => {
@@ -46,7 +47,7 @@ async function read(tx: Prisma.TransactionClient, inputs: Input[]) {
     take: MAX_CATALOG + 1, orderBy: { id: "asc" },
     select: { id: true, sourceId: true, sourceUrl: true, description: true, sku: true },
   });
-  if (identities.length > MAX_CATALOG) throw Error("LIMIT");
+  assertCompleteCatalog(identities);
   const sourceOwners = new Map<string, string[]>(), skuOwners = new Map<string, string[]>();
   const add = (map: Map<string,string[]>, key: string, id: string) => { const list = map.get(key) ?? []; list.push(id); map.set(key, list); };
   for (const p of identities) {

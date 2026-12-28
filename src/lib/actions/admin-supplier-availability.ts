@@ -12,7 +12,8 @@ import { revalidatePath } from "next/cache";
 import type { Prisma } from "@prisma/client";
 
 type Input = { id: string; sourceNo: string };
-const MAX_BATCH = 80, MAX_CATALOG = 2000, ACTION = "PRODUCT_SUPPLIER_AVAILABILITY" as const;
+import { ADMIN_CATALOG_MAX_ROWS as MAX_CATALOG, assertCompleteCatalog } from "@/lib/catalogCapacity";
+const MAX_BATCH = 80, ACTION = "PRODUCT_SUPPLIER_AVAILABILITY" as const;
 const validInput = (value: unknown): value is Input[] => {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_BATCH) return false;
   if (!value.every(r => r && typeof r === "object" && !Array.isArray(r) && Object.keys(r).length === 2 &&
@@ -40,7 +41,7 @@ async function read(tx: Prisma.TransactionClient, inputs: Input[], state: Suppli
     take: MAX_CATALOG + 1, orderBy: { id: "asc" },
     select: { id: true, sourceId: true, sourceUrl: true, description: true },
   });
-  if (identities.length > MAX_CATALOG) throw Error("LIMIT");
+  assertCompleteCatalog(identities);
   const owners = new Map<string, string[]>();
   for (const p of identities) for (const no of sourceClaims(p)) {
     const ids = owners.get(no) ?? []; ids.push(p.id); owners.set(no, ids);

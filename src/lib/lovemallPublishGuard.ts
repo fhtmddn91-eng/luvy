@@ -7,7 +7,7 @@ import { detailProductName } from "@/lib/productNameCorrection";
 import { suggestedWholesale } from "@/lib/hiddenCatalogRules";
 
 export const LOVEMALL_VERIFICATION_ACTION = "PRODUCT_LOVEMALL_VERIFICATION";
-const MAX_CATALOG = 2000;
+import { ADMIN_CATALOG_MAX_ROWS as MAX_CATALOG, assertCompleteCatalog } from "@/lib/catalogCapacity";
 const PREFIX = "admin:lovemall-publish-verification:v1:";
 export const lovemallVerificationKey = (id: string) => PREFIX + id;
 type Identity = { id?: string; sourceId?: string | null; sourceUrl?: string; description?: string };
@@ -46,7 +46,7 @@ export async function lovemallCatalogIdentities(tx: Prisma.TransactionClient) {
     take: MAX_CATALOG + 1, orderBy: { id: "asc" },
     select: { id: true, name: true, status: true, sourceId: true, sourceUrl: true, description: true, sku: true },
   });
-  if (rows.length > MAX_CATALOG) throw Error("도매처 중복 검수 범위를 초과했습니다.");
+  assertCompleteCatalog(rows);
   return rows;
 }
 export async function findLovemallSourceConflict(tx: Prisma.TransactionClient, no: string, selfId?: string) {
