@@ -29,6 +29,7 @@ vi.mock("next/link", () => ({
 vi.mock("@/components/admin/ProductCategoryBatch", () => ({ ProductCategoryBatch: () => null }));
 vi.mock("@/components/admin/ProductNameBatch", () => ({ ProductNameBatch: () => null }));
 vi.mock("@/components/admin/HiddenCatalogBatch", () => ({ HiddenCatalogBatch: () => null }));
+vi.mock("@/components/admin/VerifiedGeneralPackingBatch", () => ({ VerifiedGeneralPackingBatch: () => null }));
 
 import AdminProductsPage from "@/app/admin/products/page";
 
