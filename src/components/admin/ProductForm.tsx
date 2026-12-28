@@ -10,6 +10,7 @@ import { internalNotes } from "@/lib/productDescription";
 
 export interface ProductFormData {
  id: string;
+ lovemallScoped?: boolean;
  name: string;
  brand: string;
  categorySlug: string;
@@ -190,6 +191,14 @@ export function ProductForm({
  <p className={helpCls}>
  거래처가 소비자에게 판매할 때 권장하는 가격입니다. 상품 페이지에 도매가와 함께 표시됩니다.
  </p>
+ </div>
+ <div className="sm:col-span-2 border-t border-hairline pt-3">
+ <label className="flex items-start gap-2.5">
+ <input name="lovemall" type="checkbox" defaultChecked={product?.lovemallScoped ?? false} className="mt-0.5 h-4 w-4 accent-ink-deep" />
+ <span><span className="block text-[13.5px] font-bold text-ink-deep">러브몰 공급처 검수 대상</span>
+ <span className={helpCls}>러브몰(0625.co.kr)에서 가져온 수동 상품이면 반드시 선택하세요. 원본 정보·가격·옵션·공급가능 검수 후에만 신규 판매할 수 있습니다. 일반 수동상품은 해당하지 않습니다.</span></span>
+ </label>
+ <p className={helpCls}>지정 또는 러브몰 원본이 기록된 상품은 아래 상세 설명의 원본 링크·원가 메모 및 확인 기록을 관리합니다. 이미 지정된 검수 대상은 메모 삭제로 해제되지 않습니다.</p>
  </div>
  <div>
  <label className={labelCls}>판매 상태</label>

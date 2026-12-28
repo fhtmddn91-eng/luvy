@@ -10,6 +10,7 @@ import { sha256Of, lookupTranslationCache, saveTranslationCache } from "@/lib/tr
 import { productPublishGate, TRANSLATE_STATUS, type ReviewReason } from "@/lib/productPublishGate";
 import { sourceForUrl } from "@/lib/import/sources";
 import { createKeyedLock } from "@/lib/keyedLock";
+import { isLovemallScoped } from "@/lib/lovemallPublishGuard";
 
 /**
  * 수집 상품 이미지 속 중국어를 한국어로 바꾼다 (설계 2026-08-24 v2.1).
@@ -283,9 +284,12 @@ export async function ensureKoreanName(productId: string): Promise<void> {
 export async function promoteIfReady(productId: string): Promise<boolean> {
   const product = await db.product.findUnique({
     where: { id: productId },
-    select: { status: true, publishRequestedAt: true, sourceUrl: true, brand: true },
+    select: { status: true, publishRequestedAt: true, sourceUrl: true, sourceId: true, description: true, brand: true },
   });
   if (!product?.publishRequestedAt) return false;
+  // Supplier verification is an independent operator decision, not an image-translation result.
+  // Even a legacy publish reservation may never activate a new Lovemall listing automatically.
+  if (product.status !== "ACTIVE" && isLovemallScoped(product)) return false;
   const needsTranslation = sourceForUrl(product.sourceUrl)?.translate === true;
   const assets = await db.productAsset.findMany({
     where: { productId },
@@ -300,7 +304,7 @@ export async function promoteIfReady(productId: string): Promise<boolean> {
   // 숨긴 상품이 손님에게 다시 뜬다. 번역은 장당 십수 초 × 수십 장이라
   // 그 사이 운영자 조작과 겹칠 창이 실제로 넓다.
   const claimed = await db.product.updateMany({
-    where: { id: productId, publishRequestedAt: { not: null } },
+    where: { id: productId, publishRequestedAt: { not: null }, status: product.status, sourceId: product.sourceId, sourceUrl: product.sourceUrl, description: product.description },
     data: { status: "ACTIVE", publishRequestedAt: null },
   });
   if (claimed.count !== 1) return false;

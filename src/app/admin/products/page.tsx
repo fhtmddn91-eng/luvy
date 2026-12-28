@@ -13,6 +13,7 @@ import { HiddenCatalogBatch } from "@/components/admin/HiddenCatalogBatch";
 import { VerifiedGeneralPackingBatch } from "@/components/admin/VerifiedGeneralPackingBatch";
 import { SupplierAvailabilityBatch } from "@/components/admin/SupplierAvailabilityBatch";
 import { supplierAvailabilityKey, supplierSoldOutReceipt, formatSupplierCheckedAt } from "@/lib/adminSupplierAvailability";
+import { isLovemallScoped } from "@/lib/lovemallPublishGuard";
 import availabilityStyles from "./supplierAvailability.module.css";
 import { ProductThumb } from "@/components/product/ProductThumb";
 import { stockLabel, stockState } from "@/lib/stock";
@@ -241,6 +242,7 @@ export default async function AdminProductsPage({
  <StatusPill tone={live ? "bg-ink-deep text-white" : "bg-hairline-soft text-muted"}>
  {live ? "판매중" : p.publishRequestedAt ? "판매 보류" : "숨김"}
  </StatusPill>
+ {!live && isLovemallScoped(p) && <Link href={editHref(p.id)} className="mt-1 block text-[11px] font-semibold text-amber-700">도매처 판매 검수</Link>}
  {/* 보류 사유는 실제 원인을 적는다 — 브랜드가 비어 막힌 상품에 "번역 검증
  대기"를 띄우면 운영자가 영원히 안 오는 번역을 기다린다 */}
  {(p.publishRequestedAt || blockedByProduct.has(p.id)) && (

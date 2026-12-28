@@ -6,6 +6,7 @@ import { mirrorImages } from "./mirror";
 import { translateDraft, asIsDraft } from "./translate";
 import { sourceById, sourceForUrl, type SourceSite } from "./sources";
 import { PLACEHOLDER_BRAND } from "@/lib/productPublishGate";
+import { designateLovemall, exactLovemallLink, findLovemallSourceConflict } from "@/lib/lovemallPublishGuard";
 import type { ImportPayload, ParseResult } from "./types";
 
 /**
@@ -132,9 +133,26 @@ export async function runImport(payload: ImportPayload): Promise<ImportOutcome> 
   }
 
   const draft = parsed.draft;
+  const lovemall = draft.source === "lovemall";
+  const link = lovemall ? exactLovemallLink({ sourceId: draft.sourceId, sourceUrl: draft.sourceUrl, description: designateLovemall("") }) : null;
 
-  // 같은 1688 상품을 두 번 등록하지 않는다
-  const existing = await db.product.findUnique({ where: { sourceId: draft.sourceId } });
+  // Lovemall URL and payload productNo must agree; check manual source-note aliases before mirroring.
+  let supplierExisting: { id: string; name: string } | null = null;
+  if (lovemall) {
+    let reason = "";
+    if (!link || draft.sourceId !== "lovemall:" + link.productNo) reason = "러브몰 원본 URL·상품번호 불일치";
+    else {
+      try { supplierExisting = await findLovemallSourceConflict(db, link.productNo); }
+      catch { reason = "러브몰 원본번호 중복 확인 실패"; }
+    }
+    if (reason) {
+      const job = await db.importJob.create({ data: { sourceId: draft.sourceId, sourceUrl: draft.sourceUrl, status: "FAILED", rawTitle: draft.rawTitle, error: reason } });
+      return { ok: false, jobId: job.id, message: reason };
+    }
+  }
+
+  // 기존 sourceId unique 검사 + 러브몰 수동 등록 원본 번호 중복 검사.
+  const existing = supplierExisting ?? await db.product.findUnique({ where: { sourceId: draft.sourceId } });
   if (existing) {
     const job = await db.importJob.create({
       data: {
@@ -204,7 +222,7 @@ export async function runImport(payload: ImportPayload): Promise<ImportOutcome> 
     // 매입가를 설명 끝에 참고로 남긴다 — 도매가를 정할 때 원본 사이트를
     // 다시 열어보지 않아도 되게. 판매가 자동 책정에는 쓰지 않는다.
     const refPrice = supplyPriceNote(draft.tiers, site?.label ?? draft.source, site?.currency ?? "CNY");
-    const description = (translation.description + refPrice).slice(0, 4000);
+    const description = lovemall ? designateLovemall((translation.description + refPrice).slice(0, 3960)) : (translation.description + refPrice).slice(0, 4000);
 
     // 번역이 찍어준 카테고리가 실제로 있는 것인지 확인한다.
     // 없는 slug 를 그대로 쓰면 조인 테이블 저장이 FK 로 터져 수집 전체가 실패한다.
@@ -212,8 +230,7 @@ export async function runImport(payload: ImportPayload): Promise<ImportOutcome> 
     const known = await db.category.findUnique({ where: { slug: guessed }, select: { slug: true } });
     const categorySlug = known?.slug ?? (await db.category.findFirst({ orderBy: { sortOrder: "asc" }, select: { slug: true } }))?.slug;
 
-    const product = await db.product.create({
-      data: {
+    const productData = {
         name: translation.name,
         // 수집 시점엔 브랜드를 모른다. 자리표시자로 들어가지만 그대로는 판매
         // 전환도 노출도 안 된다 (productPublishGate·브랜드관·상품 상세가 걸러낸다)
@@ -230,8 +247,12 @@ export async function runImport(payload: ImportPayload): Promise<ImportOutcome> 
         sourceId: draft.sourceId,
         priceTiers: { create: [PLACEHOLDER_TIER] },
         assets: { create: buildAssetRows(mainReport.images, detailReport.images, optionReport.images) },
-      },
-    });
+    };
+    // Prevent a source-note/manual duplicate inserted while assets were being mirrored.
+    const product = lovemall && link ? await db.$transaction(async tx => {
+      if (await findLovemallSourceConflict(tx, link.productNo)) throw Error("같은 러브몰 원본번호가 이미 등록되었습니다.");
+      return tx.product.create({ data: productData });
+    }, { isolationLevel: "Serializable" }) : await db.product.create({ data: productData });
 
     // 부분 실패(번역 안 됨·이미지 일부 실패)의 사유를 기록에 남긴다 —
     // 안 남기면 "왜 번역이 안 됐지?"를 나중에 추적할 방법이 없다(실제 겪음)

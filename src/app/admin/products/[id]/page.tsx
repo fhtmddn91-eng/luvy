@@ -10,6 +10,8 @@ import { ProductAssetsManager } from "@/components/admin/ProductAssetsManager";
 import { safeAdminReturnPath } from "@/lib/adminReturnPath";
 import { hasSupplierLinkPilot, pilotSupplierLink } from "@/lib/supplierLinkPilot";
 import { SupplierLinkPilot } from "@/components/admin/SupplierLinkPilot";
+import { LovemallVerificationPanel } from "@/components/admin/LovemallVerificationPanel";
+import { isLovemallScoped, readLovemallReview } from "@/lib/lovemallPublishGuard";
 
 export default async function EditProductPage({
   params,
@@ -39,6 +41,8 @@ export default async function EditProductPage({
 
   const boundAction = updateProduct.bind(null, id);
   const categories = await getAllCategories();
+  const lovemallScoped = isLovemallScoped(product);
+  const verification = lovemallScoped && product.status === "HIDDEN" ? await readLovemallReview(db, product.id) : null;
   const categoryRevision = JSON.stringify([product.categorySlug, product.categories.map(c => c.categorySlug).sort()]);
 
   return (
@@ -48,6 +52,7 @@ export default async function EditProductPage({
       <div className="mb-6">
         <ProductCategoryOnly productId={product.id} current={product.categorySlug} categories={categories} />
       </div>
+      {verification && <div className="mb-6"><LovemallVerificationPanel productId={product.id} review={verification.review} /></div>}
       <ProductForm
         key={categoryRevision}
         action={boundAction}
@@ -55,6 +60,7 @@ export default async function EditProductPage({
         categories={categories}
         product={{
           id: product.id,
+          lovemallScoped,
           name: product.name,
           brand: product.brand,
           categorySlug: product.categorySlug,
