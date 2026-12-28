@@ -4,6 +4,7 @@ import { requireAdmin } from "@/lib/auth";
 import { dateFmt } from "@/lib/format";
 import { domesticBookmarkletHref } from "@/lib/import/bookmarkletDomestic";
 import { SOURCES } from "@/lib/import/sources";
+import { VerifiedLovemallImport } from "@/components/admin/VerifiedLovemallImport";
 import { ImportForm } from "@/components/admin/ImportForm";
 import { BookmarkletLink } from "@/components/admin/BookmarkletLink";
 import { clearImportJobs, deleteImportJob } from "@/lib/actions/admin-import";
@@ -47,6 +48,7 @@ export default async function AdminDomesticImportPage() {
 
       <div className="rise rise-1 grid gap-4 lg:grid-cols-[1fr_360px]">
         <div className="space-y-4">
+          <VerifiedLovemallImport />
           <ImportForm
             placeholder='국내 도매처 상품페이지에서 북마클릿을 실행한 뒤 Ctrl+V 로 붙여넣으세요. {"url":"https://doradora.kr/product/...","site":"doradora","extracted":{...}}'
             help="1688 데이터를 여기에 붙여넣어도 정상 수집됩니다 — 주소를 보고 도매처를 알아서 판별합니다."
