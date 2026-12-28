@@ -11,6 +11,9 @@ import { ProductCategoryBatch } from "@/components/admin/ProductCategoryBatch";
 import { ProductNameBatch } from "@/components/admin/ProductNameBatch";
 import { HiddenCatalogBatch } from "@/components/admin/HiddenCatalogBatch";
 import { VerifiedGeneralPackingBatch } from "@/components/admin/VerifiedGeneralPackingBatch";
+import { SupplierAvailabilityBatch } from "@/components/admin/SupplierAvailabilityBatch";
+import { supplierAvailabilityKey, supplierSoldOutReceipt, formatSupplierCheckedAt } from "@/lib/adminSupplierAvailability";
+import availabilityStyles from "./supplierAvailability.module.css";
 import { ProductThumb } from "@/components/product/ProductThumb";
 import { stockLabel, stockState } from "@/lib/stock";
 import {
@@ -76,6 +79,13 @@ export default async function AdminProductsPage({
  });
  const blockedByProduct = new Map(blockedRows.map((r) => [r.productId, r._count._all]));
 
+ // Only this authenticated admin list reads the dedicated supplier evidence settings. Not product/customer data.
+ const supplierSettings = products.length ? await db.setting.findMany({
+   where: { key: { in: products.map(p => supplierAvailabilityKey(p.id)) } },
+ }) : [];
+ const supplierByKey = new Map(supplierSettings.map(s => [s.key, s.value]));
+
+
  // 수정 화면이 저장 뒤 돌아올 자리 — 5페이지에서 열었으면 5페이지로 (2026-09-05 요청서 5번).
  // 예전엔 저장마다 1페이지로 떨어져 매번 다시 넘겨야 했다.
  const editHref = (id: string) => `/admin/products/${id}?back=${encodeURIComponent(pageHref(pg.page))}`;
@@ -97,6 +107,7 @@ export default async function AdminProductsPage({
  <div className="mb-4"><ProductNameBatch /></div>
  <div className="mb-4"><HiddenCatalogBatch /></div>
  <div className="mb-4"><VerifiedGeneralPackingBatch /></div>
+ <div className="mb-4"><SupplierAvailabilityBatch /></div>
 
  <nav aria-label="상품 상태 필터" className="rise rise-1 mb-3 flex flex-wrap items-center gap-2">
  {PRODUCT_LIST_FILTERS.map(({ value, label }) => (
@@ -158,6 +169,8 @@ export default async function AdminProductsPage({
  {products.map((p) => {
  const minTier = [...p.priceTiers].sort((a, b) => a.unitPrice - b.unitPrice)[0];
  const live = p.status === "ACTIVE";
+ const soldOutReceipt = supplierSoldOutReceipt(p, supplierByKey.get(supplierAvailabilityKey(p.id)));
+ const soldOutTitle = soldOutReceipt ? "도매처 품절 확인: " + formatSupplierCheckedAt(soldOutReceipt.checkedAt) : "";
  return (
  <tr
  key={p.id}
@@ -178,7 +191,10 @@ export default async function AdminProductsPage({
  className="h-11 w-11 shrink-0 text-[7px]"
  />
  <span className="min-w-0">
- <span className="line-clamp-2">{p.name}</span>
+ <span className="flex min-w-0 items-baseline gap-1.5">
+ <span className="line-clamp-2 min-w-0">{p.name}</span>
+ {soldOutReceipt && <span className={availabilityStyles.soldOut} data-testid="supplier-sold-out-badge" title={soldOutTitle} aria-label={soldOutTitle}>(품절)</span>}
+ </span>
  {p.sku && (
  <span className="mt-0.5 block font-display text-[11px] tracking-[0.04em] text-muted">
  {p.sku}
