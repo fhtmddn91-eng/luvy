@@ -4,8 +4,10 @@ import { PER_PAGE_CHOICES } from "@/lib/pagination";
 export const PRODUCT_LIST_FILTERS = [
   { value: "ALL", label: "전체" },
   { value: "ACTIVE", label: "판매중" },
-  // 검수 보류 및 일반 숨김을 한곳에서 관리한다. 판매중 상품은 포함하지 않는다.
-  { value: "HIDDEN", label: "보류상품" },
+  // 기존 HIDDEN 주소는 전체 숨김 조회로 유지한다. 검수 분류는 별도의 읽기 전용 필터다.
+  { value: "HIDDEN", label: "전체 숨김" },
+  { value: "HOLD", label: "보류상품" },
+  { value: "VERIFIED_HIDDEN", label: "최근 검수완료 숨김" },
 ] as const;
 
 export type ProductListStatus = (typeof PRODUCT_LIST_FILTERS)[number]["value"];
@@ -16,11 +18,11 @@ export function parseProductListFilter(params: { q?: unknown; status?: unknown }
 } {
   return {
     q: typeof params.q === "string" ? params.q.trim() : "",
-    status: params.status === "ACTIVE" || params.status === "HIDDEN" ? params.status : "ALL",
+    status: PRODUCT_LIST_FILTERS.some(f => f.value === params.status) ? params.status as ProductListStatus : "ALL",
   };
 }
 
-export function productListWhere(q: string, status: ProductListStatus = "ALL"): Prisma.ProductWhereInput {
+export function productListWhere(q: string, status: ProductListStatus = "ALL", verifiedHiddenIds: string[] = []): Prisma.ProductWhereInput {
   const where: Prisma.ProductWhereInput = {};
   if (q) {
     where.OR = [
@@ -30,7 +32,11 @@ export function productListWhere(q: string, status: ProductListStatus = "ALL"): 
       { sku: { contains: q.toUpperCase() } },
     ];
   }
-  if (status !== "ALL") where.status = status;
+  if (status === "ACTIVE" || status === "HIDDEN") where.status = status;
+  if (status === "HOLD" || status === "VERIFIED_HIDDEN") {
+    where.status = "HIDDEN";
+    where.id = status === "HOLD" ? { notIn: verifiedHiddenIds } : { in: verifiedHiddenIds };
+  }
   return where;
 }
 

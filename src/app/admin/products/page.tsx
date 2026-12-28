@@ -2,7 +2,7 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
 import { won } from "@/lib/format";
-import { getAllCategories } from "@/lib/categories";
+import { hiddenReviewSnapshot } from "@/lib/adminHiddenReview";
 import { setProductStatus, deleteProduct, setProductBrand } from "@/lib/actions/admin-products";
 import { isPlaceholderBrand, BLOCKING_TRANSLATE_STATUSES } from "@/lib/productPublishGate";
 import { paginate, pageWindow, PER_PAGE_CHOICES } from "@/lib/pagination";
@@ -13,7 +13,6 @@ import { HiddenCatalogBatch } from "@/components/admin/HiddenCatalogBatch";
 import { VerifiedGeneralPackingBatch } from "@/components/admin/VerifiedGeneralPackingBatch";
 import { SupplierAvailabilityBatch } from "@/components/admin/SupplierAvailabilityBatch";
 import { supplierAvailabilityKey, supplierSoldOutReceipt, formatSupplierCheckedAt } from "@/lib/adminSupplierAvailability";
-import { isLovemallScoped } from "@/lib/lovemallPublishGuard";
 import availabilityStyles from "./supplierAvailability.module.css";
 import { ProductThumb } from "@/components/product/ProductThumb";
 import { stockLabel, stockState } from "@/lib/stock";
@@ -39,7 +38,35 @@ export default async function AdminProductsPage({
  const { page: rawPage, per: rawPer } = params;
  const { q: query, status } = parseProductListFilter(params);
 
- const cats = await getAllCategories();
+ // A repeatable-read snapshot keeps counts, classification, and selected records consistent.
+ // No writes or external supplier calls occur.
+ const { cats, hidden, counts, totalCount, pg, products, blockedRows, supplierSettings } = await db.$transaction(async tx => {
+   const cats = await tx.category.findMany({ orderBy: { sortOrder: "asc" } });
+   const hidden = await hiddenReviewSnapshot(tx, query, cats, Date.now());
+   const [allCount, liveCount, hiddenCount] = await Promise.all([
+     tx.product.count({ where: productListWhere(query) }),
+     tx.product.count({ where: productListWhere(query, "ACTIVE") }),
+     tx.product.count({ where: productListWhere(query, "HIDDEN") }),
+   ]);
+   const counts = { ALL: allCount, ACTIVE: liveCount, HIDDEN: hiddenCount,
+     HOLD: hiddenCount - hidden.verifiedIds.length, VERIFIED_HIDDEN: hidden.verifiedIds.length };
+   const totalCount = counts[status];
+   const pg = paginate(totalCount, Number(rawPage ?? "1"), Number(rawPer ?? "0"));
+   const products = await tx.product.findMany({
+     where: productListWhere(query, status, hidden.verifiedIds),
+     include: { priceTiers: true },
+     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+     skip: pg.skip, take: pg.take,
+   });
+   const [blockedRows, supplierSettings] = await Promise.all([
+     tx.productAsset.groupBy({
+       by: ["productId"], where: { productId: { in: products.map(p => p.id) },
+         translateStatus: { in: BLOCKING_TRANSLATE_STATUSES } }, _count: { _all: true },
+     }),
+     products.length ? tx.setting.findMany({ where: { key: { in: products.map(p => supplierAvailabilityKey(p.id)) } } }) : [],
+   ]);
+   return { cats, hidden, counts, totalCount, pg, products, blockedRows, supplierSettings };
+ }, { isolationLevel: "RepeatableRead", timeout: 30000 });
  /** 세부 카테고리는 "남성용품 › 오나홀" 로 상위까지 보여준다 */
  const categoryName = (slug: string) => {
  const self = cats.find((c) => c.slug === slug);
@@ -48,42 +75,7 @@ export default async function AdminProductsPage({
  return parent ? `${parent.name} › ${self.name}` : self.name;
  };
 
- const where = productListWhere(query, status);
-
- // 검색어 기준으로 탭별 건수를 집계하고 선택한 탭의 건수만 페이지 계산에 사용한다.
- // 보류상품은 HIDDEN 정확히 일치 (publishRequestedAt 유무와 무관)이며 상품 상태를 바꾸지 않는다.
- const [allCount, liveCount, holdCount] = await Promise.all([
- db.product.count({ where: productListWhere(query) }),
- db.product.count({ where: productListWhere(query, "ACTIVE") }),
- db.product.count({ where: productListWhere(query, "HIDDEN") }),
- ]);
- const counts = { ALL: allCount, ACTIVE: liveCount, HIDDEN: holdCount };
- const totalCount = counts[status];
- const pg = paginate(totalCount, Number(rawPage ?? "1"), Number(rawPer ?? "0"));
-
- const products = await db.product.findMany({
- where,
- include: { priceTiers: true },
- orderBy: { createdAt: "desc" },
- skip: pg.skip,
- take: pg.take,
- });
-
- // 번역 검증에 막힌 이미지 수 — 판매 보류 배지에 사유로 보여준다 (설계 v2.1)
- const blockedRows = await db.productAsset.groupBy({
- by: ["productId"],
- where: {
- // 게이트와 같은 목록을 쓴다 — 따로 적어 두면 새 상태가 생겼을 때 어긋난다
- translateStatus: { in: BLOCKING_TRANSLATE_STATUSES },
- },
- _count: { _all: true },
- });
  const blockedByProduct = new Map(blockedRows.map((r) => [r.productId, r._count._all]));
-
- // Only this authenticated admin list reads the dedicated supplier evidence settings. Not product/customer data.
- const supplierSettings = products.length ? await db.setting.findMany({
-   where: { key: { in: products.map(p => supplierAvailabilityKey(p.id)) } },
- }) : [];
  const supplierByKey = new Map(supplierSettings.map(s => [s.key, s.value]));
 
 
@@ -96,7 +88,7 @@ export default async function AdminProductsPage({
  <PageHeader
  eyebrow="Catalog"
  title="상품 관리"
- description={`전체 ${allCount}개 · 판매중 ${liveCount}개 · 보류상품 ${holdCount}개${pg.pages > 1 ? ` · ${pg.page}/${pg.pages}페이지` : ""}`}
+ description={`전체 ${counts.ALL}개 · 판매중 ${counts.ACTIVE}개 · 전체 숨김 ${counts.HIDDEN}개 · 보류상품 ${counts.HOLD}개 · 최근 검수완료 숨김 ${counts.VERIFIED_HIDDEN}개${pg.pages > 1 ? ` · ${pg.page}/${pg.pages}페이지` : ""}`}
  action={
  <Link href="/admin/products/new" className={btnPrimary}>
  + 상품 등록
@@ -126,6 +118,8 @@ export default async function AdminProductsPage({
  </Link>
  ))}
  </nav>
+ <p className="mb-3 text-xs text-muted">최근 검수완료 숨김은 최근 24시간 내 도매처 확인 기록과 현재 저장정보가 일치하는 상품입니다. 실시간 재고 조회나 판매중 전환은 아닙니다. 나머지는 보류상품에서 확인하세요.</p>
+ {hidden.capacityBlocked && <p role="status" className="mb-3 text-xs text-amber-700">전체 중복 검수 범위를 초과했습니다. 숨김 상품은 재검수 대상으로 표시합니다.</p>}
 
  <form className="rise rise-1 mb-4" action="/admin/products">
  {status !== "ALL" && <input type="hidden" name="status" value={status} />}
@@ -151,7 +145,7 @@ export default async function AdminProductsPage({
  <Panel flush>
  {products.length === 0 ? (
  <EmptyState>
- {query ? `‘${query}’ 검색 결과가 없습니다.` : status === "HIDDEN" ? "보류상품이 없습니다." : status === "ACTIVE" ? "판매중 상품이 없습니다." : "등록된 상품이 없습니다."}
+ {query ? `‘${query}’ 검색 결과가 없습니다.` : status === "HOLD" ? "보류상품이 없습니다." : status === "VERIFIED_HIDDEN" ? "최근 검수완료 숨김 상품이 없습니다." : status === "HIDDEN" ? "숨김 상품이 없습니다." : status === "ACTIVE" ? "판매중 상품이 없습니다." : "등록된 상품이 없습니다."}
  </EmptyState>
  ) : (
  <TableWrap minWidth={940}>
@@ -170,6 +164,7 @@ export default async function AdminProductsPage({
  {products.map((p) => {
  const minTier = [...p.priceTiers].sort((a, b) => a.unitPrice - b.unitPrice)[0];
  const live = p.status === "ACTIVE";
+ const review = hidden.reviews.get(p.id);
  const soldOutReceipt = supplierSoldOutReceipt(p, supplierByKey.get(supplierAvailabilityKey(p.id)));
  const soldOutTitle = soldOutReceipt ? "도매처 품절 확인: " + formatSupplierCheckedAt(soldOutReceipt.checkedAt) : "";
  return (
@@ -240,9 +235,12 @@ export default async function AdminProductsPage({
  </td>
  <td className="px-5 py-3 text-center sm:px-6">
  <StatusPill tone={live ? "bg-ink-deep text-white" : "bg-hairline-soft text-muted"}>
- {live ? "판매중" : p.publishRequestedAt ? "판매 보류" : "숨김"}
+ {live ? "판매중" : review?.ready ? "검수완료 숨김" : p.publishRequestedAt ? "판매 보류" : p.status === "HIDDEN" ? "보류 · 숨김" : p.status}
  </StatusPill>
- {!live && isLovemallScoped(p) && <Link href={editHref(p.id)} className="mt-1 block text-[11px] font-semibold text-amber-700">도매처 판매 검수</Link>}
+ {p.status === "HIDDEN" && review?.ready && review.checkedAt && <span className="mt-1 block text-[11px] text-muted">도매처 확인: {formatSupplierCheckedAt(review.checkedAt)}</span>}
+ {p.status === "HIDDEN" && !review?.ready && <Link href={editHref(p.id)} className="mt-1 block max-w-[15rem] text-[11px] font-semibold text-amber-700">
+   {review?.reasons.join(" · ") || "검수 기록 재확인 필요"}
+ </Link>}
  {/* 보류 사유는 실제 원인을 적는다 — 브랜드가 비어 막힌 상품에 "번역 검증
  대기"를 띄우면 운영자가 영원히 안 오는 번역을 기다린다 */}
  {(p.publishRequestedAt || blockedByProduct.has(p.id)) && (
