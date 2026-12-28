@@ -12,6 +12,7 @@ import { sourceForUrl } from "@/lib/import/sources";
 import { saveImageUpload, deleteImageUpload, deleteUploadIfUnused } from "@/lib/storage";
 import { normalizeSku, skuError } from "@/lib/sku";
 import { categorySetFor, keepKnown } from "@/lib/productCategories";
+import { isLovemallScoped, designateLovemall, exactLovemallLink, findLovemallSourceConflict, requestLovemallPublication } from "@/lib/lovemallPublishGuard";
 
 export type ProductFormState = { error?: string };
 
@@ -197,24 +198,36 @@ async function duplicateSkuError(sku: string | null, selfId?: string): Promise<s
 export async function createProduct(_prev: ProductFormState, formData: FormData): Promise<ProductFormState> {
   await requireAdmin();
   const fields = parseFields(formData);
+  // New manually registered Lovemall items are always saved as a private draft first.
+  const scoped = formData.get("lovemall") === "on" || isLovemallScoped(fields);
+  if (scoped) { fields.description = designateLovemall(fields.description); fields.status = "HIDDEN"; }
   const tiers = parseTiers(formData);
   const err = validate(fields, tiers);
   if (err) return { error: err };
   const dup = await duplicateSkuError(fields.sku);
   if (dup) return { error: dup };
+  const link = scoped ? exactLovemallLink(fields) : null;
+  if (link) {
+    try {
+      if (await findLovemallSourceConflict(db, link.productNo)) return { error: "같은 러브몰 원본번호의 상품이 이미 있습니다. 기존 상품을 확인하세요." };
+    } catch { return { error: "러브몰 원본번호 중복 확인에 실패했습니다. 다시 확인해주세요." }; }
+  }
 
   const image = await handleImage(formData);
   if ("error" in image) return { error: image.error };
 
   const cats = await categoryRows(fields.categorySlug, parseExtraCategories(formData));
-  const created = await db.product.create({
-    data: {
-      ...fields,
-      image: image.url ?? "",
-      priceTiers: { create: tiers },
-      categories: { create: cats },
-    },
-  });
+  const data = { ...fields, image: image.url ?? "", priceTiers: { create: tiers }, categories: { create: cats } };
+  // Repeat verified identity check at commit, including note-only historical manual products.
+  // Incomplete source drafts remain HIDDEN and cannot pass the publication gate.
+  const created = link ? await db.$transaction(async tx => {
+    if (await findLovemallSourceConflict(tx, link.productNo)) return null;
+    return tx.product.create({ data });
+  }, { isolationLevel: "Serializable" }).catch(() => null) : await db.product.create({ data });
+  if (!created) {
+    if (image.url) await deleteImageUpload(image.url);
+    return { error: "러브몰 원본번호 중복 또는 변경이 확인되었습니다. 기존 상품을 확인해주세요." };
+  }
   await syncOptions(created.id, parseOptions(formData));
   if (image.url) await registerThumbnailAsset(created.id, image.url, image.bytes ?? 0);
   await audit({
@@ -234,6 +247,10 @@ export async function createProduct(_prev: ProductFormState, formData: FormData)
 export async function updateProduct(id: string, _prev: ProductFormState, formData: FormData): Promise<ProductFormState> {
   await requireAdmin();
   const fields = parseFields(formData);
+  // Supplier designation is sticky, so removing a note by accident cannot bypass the gate.
+  const original = await db.product.findUnique({ where: { id }, select: { sourceId: true, sourceUrl: true, description: true } });
+  if (formData.get("lovemall") === "on" || isLovemallScoped(original) || isLovemallScoped(fields))
+    fields.description = designateLovemall(fields.description);
   const tiers = parseTiers(formData);
   const err = validate(fields, tiers);
   if (err) return { error: err };
@@ -335,14 +352,20 @@ async function translateOnPublish(productId: string): Promise<void> {
  * 예전에는 ACTIVE 를 먼저 반영해 번역 중 중국어 원본이 손님에게 보였다.
  */
 async function requestPublish(id: string): Promise<{ state: "active" | "pending"; why: string }> {
+  const identity = await db.product.findUnique({ where: { id }, select: { status: true, sourceId: true, sourceUrl: true, description: true } });
+  // New supplier exposure only; do not demote or reprice existing ACTIVE products retrospectively.
+  if (identity?.status !== "ACTIVE" && isLovemallScoped(identity)) return requestLovemallPublication(id);
   // 판매 의사 표시 시점에 이름부터 정리 — 수집 때 번역이 실패해 중국어 원문이
   // 남은 상품이 그 이름 그대로 손님에게 나가지 않게 (실패해도 판매는 안 막는다)
   await ensureKoreanName(id).catch(() => {});
   const p = await db.product.findUnique({
     where: { id },
-    select: { sourceUrl: true, brand: true },
+    select: { sourceUrl: true, sourceId: true, description: true, status: true, brand: true },
   });
-  const needsTranslation = sourceForUrl(p?.sourceUrl ?? "")?.translate === true;
+  if (!p) return { state: "pending", why: "상품 없음" };
+  if (p.status !== "ACTIVE" && isLovemallScoped(p)) return requestLovemallPublication(id);
+  const exactIdentity = { id, sourceUrl: p.sourceUrl, sourceId: p.sourceId, description: p.description, status: p.status };
+  const needsTranslation = sourceForUrl(p.sourceUrl)?.translate === true;
   const assets = needsTranslation
     ? await db.productAsset.findMany({
         where: { productId: id },
@@ -353,16 +376,18 @@ async function requestPublish(id: string): Promise<{ state: "active" | "pending"
   // 여기가 유일한 방어선이다
   const gate = productPublishGate(assets, needsTranslation, p?.brand);
   if (!gate.ready) {
-    await db.product.update({
-      where: { id },
+    const pending = await db.product.updateMany({
+      where: exactIdentity,
       data: { status: "HIDDEN", publishRequestedAt: new Date() },
     });
+    if (pending.count !== 1) return { state: "pending", why: "상품 원본 정보가 변경되었습니다. 다시 확인해주세요." };
     await translateOnPublish(id);
     // 사유를 그대로 실어 보낸다 — "번역 검증 대기"로 뭉뚱그리면 브랜드가 비어서
     // 막힌 상품을 운영자가 번역 끝나기만 기다리게 된다 (영원히 안 풀린다)
     return { state: "pending", why: gateSummary(gate) };
   }
-  await db.product.update({ where: { id }, data: { status: "ACTIVE", publishRequestedAt: null } });
+  const activated = await db.product.updateMany({ where: exactIdentity, data: { status: "ACTIVE", publishRequestedAt: null } });
+  if (activated.count !== 1) return { state: "pending", why: "상품 원본 정보가 변경되었습니다. 다시 확인해주세요." };
   await translateOnPublish(id);
   return { state: "active", why: "" };
 }
