@@ -6,6 +6,7 @@ import { getAllCategories } from "@/lib/categories";
 import { setProductStatus, deleteProduct, setProductBrand } from "@/lib/actions/admin-products";
 import { isPlaceholderBrand, BLOCKING_TRANSLATE_STATUSES } from "@/lib/productPublishGate";
 import { paginate, pageWindow, PER_PAGE_CHOICES } from "@/lib/pagination";
+import { PRODUCT_LIST_FILTERS, parseProductListFilter, productListWhere, productListHref } from "@/lib/adminProductList";
 import { ProductCategoryBatch } from "@/components/admin/ProductCategoryBatch";
 import { ProductNameBatch } from "@/components/admin/ProductNameBatch";
 import { HiddenCatalogBatch } from "@/components/admin/HiddenCatalogBatch";
@@ -26,11 +27,12 @@ import {
 export default async function AdminProductsPage({
  searchParams,
 }: {
- searchParams: Promise<{ q?: string; page?: string; per?: string }>;
+ searchParams: Promise<{ q?: string | string[]; status?: string | string[]; page?: string; per?: string }>;
 }) {
  await requireAdmin();
- const { q, page: rawPage, per: rawPer } = await searchParams;
- const query = (q ?? "").trim();
+ const params = await searchParams;
+ const { page: rawPage, per: rawPer } = params;
+ const { q: query, status } = parseProductListFilter(params);
 
  const cats = await getAllCategories();
  /** 세부 카테고리는 "남성용품 › 오나홀" 로 상위까지 보여준다 */
@@ -41,24 +43,17 @@ export default async function AdminProductsPage({
  return parent ? `${parent.name} › ${self.name}` : self.name;
  };
 
- const where = query
- ? {
- OR: [
- { name: { contains: query } },
- { brand: { contains: query } },
- // 품번은 대문자로 저장되므로 소문자로 쳐도 찾히게 한다
- { sku: { contains: query.toUpperCase() } },
- ],
- }
- : undefined;
+ const where = productListWhere(query, status);
 
- // 수집 상품이 수백 개라 전량을 한 페이지에 뿌리면 등록하고 돌아올 때마다
- // 하염없이 스크롤해야 한다 (2026-08-31 피드백) — 페이지로 끊는다.
- // 개수 판정이 먼저다: 페이지 번호는 전체 개수를 알아야 끝으로 보정할 수 있다.
- const [totalCount, liveCount] = await Promise.all([
- db.product.count({ where }),
- db.product.count({ where: { ...(where ?? {}), status: "ACTIVE" } }),
+ // 검색어 기준으로 탭별 건수를 집계하고 선택한 탭의 건수만 페이지 계산에 사용한다.
+ // 보류상품은 HIDDEN 정확히 일치 (publishRequestedAt 유무와 무관)이며 상품 상태를 바꾸지 않는다.
+ const [allCount, liveCount, holdCount] = await Promise.all([
+ db.product.count({ where: productListWhere(query) }),
+ db.product.count({ where: productListWhere(query, "ACTIVE") }),
+ db.product.count({ where: productListWhere(query, "HIDDEN") }),
  ]);
+ const counts = { ALL: allCount, ACTIVE: liveCount, HIDDEN: holdCount };
+ const totalCount = counts[status];
  const pg = paginate(totalCount, Number(rawPage ?? "1"), Number(rawPer ?? "0"));
 
  const products = await db.product.findMany({
@@ -89,7 +84,7 @@ export default async function AdminProductsPage({
  <PageHeader
  eyebrow="Catalog"
  title="상품 관리"
- description={`전체 ${totalCount}개 · 판매중 ${liveCount}개${pg.pages > 1 ? ` · ${pg.page}/${pg.pages}페이지` : ""}`}
+ description={`전체 ${allCount}개 · 판매중 ${liveCount}개 · 보류상품 ${holdCount}개${pg.pages > 1 ? ` · ${pg.page}/${pg.pages}페이지` : ""}`}
  action={
  <Link href="/admin/products/new" className={btnPrimary}>
  + 상품 등록
@@ -101,7 +96,27 @@ export default async function AdminProductsPage({
  <div className="mb-4"><ProductNameBatch /></div>
  <div className="mb-4"><HiddenCatalogBatch /></div>
 
+ <nav aria-label="상품 상태 필터" className="rise rise-1 mb-3 flex flex-wrap items-center gap-2">
+ {PRODUCT_LIST_FILTERS.map(({ value, label }) => (
+ <Link
+ key={value}
+ href={productListHref(query, value, pg.take)}
+ aria-current={status === value ? "page" : undefined}
+ className={`inline-flex min-h-10 items-center gap-2 border px-4 py-2 text-[13px] font-semibold transition-colors ${
+   status === value
+     ? "border-ink-deep bg-ink-deep text-white"
+     : "border-hairline bg-white text-ink-soft hover:border-ink-deep hover:text-ink-deep"
+ }`}
+ >
+ {label}<span className="font-display tabular-nums">{counts[value]}</span>
+ </Link>
+ ))}
+ </nav>
+
  <form className="rise rise-1 mb-4" action="/admin/products">
+ {status !== "ALL" && <input type="hidden" name="status" value={status} />}
+ {pg.take !== PER_PAGE_CHOICES[0] && <input type="hidden" name="per" value={pg.take} />}
+
  <div className="relative max-w-sm">
  <input
  name="q"
@@ -122,7 +137,7 @@ export default async function AdminProductsPage({
  <Panel flush>
  {products.length === 0 ? (
  <EmptyState>
- {query ? `‘${query}’ 검색 결과가 없습니다.` : "등록된 상품이 없습니다."}
+ {query ? `‘${query}’ 검색 결과가 없습니다.` : status === "HIDDEN" ? "보류상품이 없습니다." : status === "ACTIVE" ? "판매중 상품이 없습니다." : "등록된 상품이 없습니다."}
  </EmptyState>
  ) : (
  <TableWrap minWidth={940}>
@@ -260,7 +275,7 @@ export default async function AdminProductsPage({
  </Panel>
  </div>
 
- {/* 페이지 이동 — 검색어(q)를 유지한 채 page/per 만 바꾼다 */}
+ {/* 페이지 이동 — 검색어 및 상태를 유지한다 */}
  {(pg.pages > 1 || totalCount > PER_PAGE_CHOICES[0]) && (
  <nav aria-label="페이지 이동" className="mt-5 flex flex-wrap items-center justify-between gap-3">
  <div className="flex items-center gap-1 text-[13px]">
@@ -290,23 +305,15 @@ export default async function AdminProductsPage({
  </div>
  );
 
- /** 검색어를 유지한 채 페이지만 바꾼 주소 */
+ /** 검색어와 상태를 유지한 채 페이지만 바꾼 주소 */
  function pageHref(page: number): string {
- const sp = new URLSearchParams();
- if (query) sp.set("q", query);
- if (pg.take !== PER_PAGE_CHOICES[0]) sp.set("per", String(pg.take));
- if (page > 1) sp.set("page", String(page));
- const qs = sp.toString();
- return `/admin/products${qs ? `?${qs}` : ""}`;
+ return productListHref(query, status, pg.take, page);
  }
- /** 페이지 크기를 바꾸면 1페이지부터 — 좌표가 어긋나지 않게 */
+ /** 페이지 크기를 바꾸면 1페이지부터 — 검색어와 상태는 유지한다 */
  function perHref(per: number): string {
- const sp = new URLSearchParams();
- if (query) sp.set("q", query);
- if (per !== PER_PAGE_CHOICES[0]) sp.set("per", String(per));
- const qs = sp.toString();
- return `/admin/products${qs ? `?${qs}` : ""}`;
+ return productListHref(query, status, per);
  }
+
 }
 
 /** 페이지 번호 하나 — 현재 페이지는 눌리지 않는 검정 칸 */
