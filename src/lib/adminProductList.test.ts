@@ -8,12 +8,13 @@ const qa = vi.hoisted(() => ({
   count: vi.fn(),
   findMany: vi.fn(),
   groupBy: vi.fn(),
+  settingFind: vi.fn(),
   category: vi.fn(),
   setStatus: vi.fn(),
   setBrand: vi.fn(),
   deleteProduct: vi.fn(),
 }));
-vi.mock("@/lib/db", () => ({ db: { product: { count: qa.count, findMany: qa.findMany }, productAsset: { groupBy: qa.groupBy } } }));
+vi.mock("@/lib/db", () => ({ db: { product: { count: qa.count, findMany: qa.findMany }, productAsset: { groupBy: qa.groupBy }, setting: { findMany: qa.settingFind } } }));
 vi.mock("@/lib/auth", () => ({ requireAdmin: qa.requireAdmin }));
 vi.mock("@/lib/categories", () => ({ getAllCategories: qa.category }));
 vi.mock("@/lib/actions/admin-products", () => ({
@@ -30,6 +31,7 @@ vi.mock("@/components/admin/ProductCategoryBatch", () => ({ ProductCategoryBatch
 vi.mock("@/components/admin/ProductNameBatch", () => ({ ProductNameBatch: () => null }));
 vi.mock("@/components/admin/HiddenCatalogBatch", () => ({ HiddenCatalogBatch: () => null }));
 vi.mock("@/components/admin/VerifiedGeneralPackingBatch", () => ({ VerifiedGeneralPackingBatch: () => null }));
+vi.mock("@/components/admin/SupplierAvailabilityBatch", () => ({ SupplierAvailabilityBatch: () => null }));
 
 import AdminProductsPage from "@/app/admin/products/page";
 
@@ -63,10 +65,10 @@ describe("관리자 상품 상태 필터", () => {
 
 type Fixture = { id: string; name: string; sku: string; status: string; publishRequestedAt: Date | null; brand: string };
 const fixture = (index: number, status: string, publishRequestedAt: Date | null = null): Fixture & {
-  categorySlug: string; trackStock: boolean; stock: number; image: string; priceTiers: { unitPrice: number }[];
+  categorySlug: string; sourceId: string | null; sourceUrl: string; description: string; trackStock: boolean; stock: number; image: string; priceTiers: { unitPrice: number }[];
 } => ({
   id: "qa" + index, name: "품목-" + index, sku: "QA" + index, status, publishRequestedAt,
-  brand: "검수브랜드", categorySlug: "qa-cat", trackStock: false, stock: 0, image: "", priceTiers: [{ unitPrice: 500 }],
+  brand: "검수브랜드", sourceId: null, sourceUrl: "", description: "", categorySlug: "qa-cat", trackStock: false, stock: 0, image: "", priceTiers: [{ unitPrice: 500 }],
 });
 const fixtures = [
   ...Array.from({ length: 53 }, (_, i) => fixture(i + 1, "HIDDEN", i === 0 ? new Date("2026-01-01") : null)),
@@ -89,6 +91,7 @@ describe("실제 관리자 목록 진입점 렌더 (격리된 fixture DB)", () =
     qa.requireAdmin.mockResolvedValue({ id: "qa" });
     qa.category.mockResolvedValue([{ slug: "qa-cat", name: "검수 카테고리" }]);
     qa.groupBy.mockResolvedValue([]);
+    qa.settingFind.mockResolvedValue([]);
     qa.count.mockImplementation(async ({ where }) => matched(where).length);
     qa.findMany.mockImplementation(async ({ where, skip, take }) => matched(where).slice(skip, skip + take));
   });
