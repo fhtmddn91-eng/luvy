@@ -1,0 +1,19 @@
+/* Admin-only supplier receipt badge. Text remains fully opaque and readable. */
+.soldOut {
+  flex-shrink: 0;
+  color: #991b1b;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  background-color: #fff1f2;
+  animation: supplierSoldOutPulse 2.8s ease-in-out infinite;
+}
+@keyframes supplierSoldOutPulse {
+  0%, 100% { background-color: #fff1f2; }
+  50% { background-color: #fecaca; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .soldOut { animation: none; }
+}
