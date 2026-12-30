@@ -21,3 +21,14 @@ export function safeAdminReturnPath(raw: string | undefined | null, listPath: st
   if (!s.startsWith(listPath + "?")) return listPath;
   return s;
 }
+
+/** Product edits may return to either of the two exact allowlisted admin list routes. */
+export function safeProductReturnPath(raw: string | undefined | null): string {
+  const review = "/admin/products/same-name-review";
+  const s = (raw ?? "").trim();
+  if (s === review || s.startsWith(review + "?")) {
+    const safe = safeAdminReturnPath(raw, review);
+    if (safe === s) return safe;
+  }
+  return safeAdminReturnPath(raw, "/admin/products");
+}
