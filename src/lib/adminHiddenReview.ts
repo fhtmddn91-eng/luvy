@@ -3,16 +3,15 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { productListWhere } from "@/lib/adminProductList";
 import { ADMIN_CATALOG_MAX_ROWS } from "@/lib/catalogCapacity";
-import { parseSupplierAvailability, supplierAvailabilityKey } from "@/lib/adminSupplierAvailability";
+import { parseSupplierAvailability, supplierAvailabilityKey, supplierRestockReceipt } from "@/lib/adminSupplierAvailability";
 import { BLOCKING_TRANSLATE_STATUSES } from "@/lib/productPublishGate";
 import {
   evaluateLovemallPublication, exactLovemallLink, isLovemallScoped, lovemallCatalogIdentities, lovemallSourceClaims,
   lovemallVerificationKey, parseLovemallVerification,
 } from "@/lib/lovemallPublishGuard";
 
-// Same maximum age as verified batch import; this is a display classification only,
-// not a new publication rule or a live stock claim.
-const RECENT_MS = 24 * 60 * 60 * 1000;
+// Saved static verification has no time-only expiry. Actual supplier availability
+// is recorded separately, and every substantive publication guard still runs.
 type Category = { slug: string; parentSlug: string | null; active: boolean };
 type Product = Prisma.ProductGetPayload<{ include: {
   priceTiers: true; options: true; categories: true;
@@ -25,7 +24,7 @@ export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: 
   // hidden products remain held until a complete comparison is possible.
   const catalogCount = await tx.product.count();
   if (catalogCount > ADMIN_CATALOG_MAX_ROWS) return {
-    verifiedIds: [] as string[], reviews: new Map<string, Review>(), capacityBlocked: true,
+    verifiedIds: [] as string[], restockedIds: [] as string[], reviews: new Map<string, Review>(), capacityBlocked: true,
   };
   const [catalog, products] = await Promise.all([
     lovemallCatalogIdentities(tx),
@@ -59,7 +58,7 @@ export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: 
     for (const no of lovemallSourceClaims(row)) add(bySource, no, row);
   }
   const reviews = new Map<string, Review>();
-  const verifiedIds: string[] = [];
+  const verifiedIds: string[] = [], restockedIds: string[] = [];
   for (const p of products as Product[]) {
     const reasons: string[] = [];
     if (!isLovemallScoped(p)) {
@@ -80,7 +79,6 @@ export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: 
     if (availability !== undefined && !parseSupplierAvailability(availability)) reasons.push("도매처 품절 확인 기록 재검수 필요");
     reasons.push(...proof.reasons);
     if (raw !== undefined && !receipt) reasons.push("기존 도매처 검수 기록 검토 필요");
-    if (receipt && Date.parse(receipt.checkedAt) < now - RECENT_MS) reasons.push("도매처 확인 후 24시간 경과 — 재검수 필요");
     if (receipt && Date.parse(receipt.checkedAt) > now + 60_000) reasons.push("도매처 검수시각 재확인 필요");
     if (p.publishRequestedAt) reasons.push("기존 판매 요청 재확인 필요");
     if (!validLeaf(p.categorySlug) || !p.categories.some(c => c.categorySlug === p.categorySlug) ||
@@ -95,7 +93,12 @@ export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: 
     // Fingerprint never leaves the server except inside a signed, opaque per-row hash.
     const fingerprint = ready ? createHash("sha256").update(JSON.stringify([p, raw, availability, relevantCategories])).digest("hex") : undefined;
     reviews.set(p.id, { ready, reasons: [...new Set(reasons)], ...(receipt ? { checkedAt: receipt.checkedAt } : {}), fingerprint });
-    if (ready) verifiedIds.push(p.id);
+    if (ready) {
+      verifiedIds.push(p.id);
+      // A physical restock alone cannot satisfy verification, pricing, category,
+      // duplicate, option, image or other existing publication requirements.
+      if (supplierRestockReceipt(p, availability, now)) restockedIds.push(p.id);
+    }
   }
-  return { verifiedIds, reviews, capacityBlocked: false };
+  return { verifiedIds, restockedIds, reviews, capacityBlocked: false };
 }

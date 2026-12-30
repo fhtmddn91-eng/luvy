@@ -69,7 +69,7 @@ export async function createBulkPreview(tx: Prisma.TransactionClient, raw: unkno
   const hidden = await hiddenReviewSnapshot(tx, selection.q, cats, now);
   if(hidden.capacityBlocked) throw Error("전체 중복 검수 한도를 초과했습니다.");
   const rows = await tx.product.findMany({
-    where: { AND: [productListWhere(selection.q,selection.status,hidden.verifiedIds),
+    where: { AND: [productListWhere(selection.q,selection.status,hidden.verifiedIds,hidden.restockedIds),
       ...(selection.mode==="ids"?[{id:{in:selection.ids}}]:[])] },
     select:{id:true,name:true,sku:true,status:true},orderBy:{id:"asc"},take:ADMIN_CATALOG_MAX_ROWS+1,
   });

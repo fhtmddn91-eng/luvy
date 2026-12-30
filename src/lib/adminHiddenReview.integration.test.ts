@@ -59,18 +59,30 @@ describe.skipIf(!allowed)("isolated PostgreSQL verified hidden classification",(
   await add(140,{unscoped:true});
   await add(141,{proof:true,stock:5});
   await add(142,{proof:true});
+  // Same old receipt, later actual supplier restock: eligible only when all other rules still pass.
+  for (const n of [151,152,153]) {
+    await add(n,{proof:true,age:stale,brokenPrice:n===152,withoutDetail:n===153});
+    await tx.setting.update({where:{key:supplierAvailabilityKey(id(n))},data:{value:JSON.stringify({
+      v:2,productId:id(n),supplierNo:String(n),state:"CLEAR",checkedAt,priorSoldOutAt:stale,
+      restockedAt:new Date(now-3600000).toISOString()
+    })}});
+  }
   // A different sourceId claim with an original note pointing at the exact supplier number.
   await tx.product.create({data:{id:id(143),name:"Conflict alias",brand:"manual",categorySlug:category,sku:"QA-143",sourceId:null,sourceUrl:"",description:"[원본] "+source(142),basePrice:100,status:"ACTIVE"}});
  });
  afterAll(async()=>await tx?.$disconnect());
- it("partitions every HIDDEN row; active, pending, stale, invalid, duplicate, source, category and image problems are never ready",async()=>{
+ it("partitions every HIDDEN row; old valid receipts remain ready while actual evidence problems still block",async()=>{
   const a=await snapshot();
-  expect(a.verifiedIds.slice().sort()).toEqual(Array.from({length:25},(_,i)=>id(101+i)).sort());
+  expect(a.verifiedIds.slice().sort()).toEqual([...Array.from({length:25},(_,i)=>id(101+i)),id(132),id(151)].sort());
+  expect(a.restockedIds).toEqual([id(151)]);
+  expect(a.reviews.get(id(152))?.reasons.join(" ")).toContain("도매가");
+  expect(a.reviews.get(id(153))?.reasons.join(" ")).toContain("이미지");
   expect(a.reviews.get(id(128))?.reasons.join(" ")).toContain("품절");
   expect(a.reviews.get(id(129))?.reasons.join(" ")).toContain("원본번호");
   expect(a.reviews.get(id(130))?.reasons.join(" ")).toContain("카테고리");
   expect(a.reviews.get(id(131))?.reasons.join(" ")).toContain("카테고리");
-  expect(a.reviews.get(id(132))?.reasons.join(" ")).toContain("24시간");
+  expect(a.reviews.get(id(132))?.ready).toBe(true);
+  expect(a.reviews.get(id(132))?.checkedAt).toBe(stale);
   expect(a.reviews.get(id(133))?.reasons.join(" ")).toContain("도매가");
   expect(a.reviews.get(id(134))?.reasons.join(" ")).toContain("이미지");
   expect(a.reviews.get(id(135))?.reasons.join(" ")).toContain("동일 상품명");
@@ -90,7 +102,10 @@ describe.skipIf(!allowed)("isolated PostgreSQL verified hidden classification",(
   const c=await snapshot("QA-135");expect(c.verifiedIds).toEqual([]);expect(c.reviews.get(id(135))?.reasons.join(" ")).toContain("동일 상품명");
   const all=await snapshot();const where=productListWhere("","VERIFIED_HIDDEN",all.verifiedIds);
   const pages=await Promise.all([tx.product.findMany({where,orderBy:{id:"asc"},take:20}),tx.product.findMany({where,orderBy:{id:"asc"},skip:20,take:20})]);
-  expect(pages.map(p=>p.length)).toEqual([20,5]);expect(new Set(pages.flat().map(p=>p.id)).size).toBe(25);
+  expect(pages.map(p=>p.length)).toEqual([20,7]);expect(new Set(pages.flat().map(p=>p.id)).size).toBe(27);
+  expect(await tx.product.count({where:productListWhere("","RESTOCKED",all.verifiedIds,all.restockedIds)})).toBe(1);
+  expect((await snapshot("QA-152")).restockedIds).toEqual([]);
+  expect((await snapshot("QA-151")).restockedIds).toEqual([id(151)]);
  });
  it("new conflicting identity invalidates previous classification without mutating catalog or receipt; existing gate unchanged",async()=>{
   const before=await full();await snapshot();await snapshot("qa-10");expect(await full()).toEqual(before);

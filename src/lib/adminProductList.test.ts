@@ -46,6 +46,7 @@ describe("관리자 상품 상태 필터", () => {
     expect(parseProductListFilter({ status: "ACTIVE" }).status).toBe("ACTIVE");
     expect(parseProductListFilter({ status: "HOLD" }).status).toBe("HOLD");
     expect(parseProductListFilter({ status: "VERIFIED_HIDDEN" }).status).toBe("VERIFIED_HIDDEN");
+    expect(parseProductListFilter({ status: "RESTOCKED" }).status).toBe("RESTOCKED");
     for (const status of ["hidden", "UNKNOWN", ["ACTIVE", "HIDDEN"], "all", null]) {
       expect(parseProductListFilter({ status }).status).toBe("ALL");
     }
@@ -57,6 +58,7 @@ describe("관리자 상품 상태 필터", () => {
     expect(productListWhere("a123", "ACTIVE")).toEqual({ OR, status: "ACTIVE" });
     expect(productListWhere("a123", "HOLD", ["qa1"])).toEqual({ OR, status: "HIDDEN", id: { notIn: ["qa1"] } });
     expect(productListWhere("a123", "VERIFIED_HIDDEN", ["qa1"])).toEqual({ OR, status: "HIDDEN", id: { in: ["qa1"] } });
+    expect(productListWhere("a123", "RESTOCKED", ["qa1","qa2"], ["qa2"])).toEqual({ OR, status: "HIDDEN", id: { in: ["qa2"] } });
     expect(productListWhere("a123")).toEqual({ OR });
     expect(productListWhere("")).toEqual({});
   });
@@ -82,7 +84,9 @@ const fixtures = [
   ...Array.from({ length: 53 }, (_, i) => fixture(i + 1, "HIDDEN", i === 0 ? new Date("2026-01-01") : null)),
   fixture(54, "ACTIVE"),
   fixture(55, "OTHER"),
-];
+].map(p=>[29,52,53].includes(Number(p.id.slice(2))) ? {...p,sourceId:"lovemall:"+p.id.slice(2),
+  sourceUrl:"https://0625.co.kr/product/detail.html?product_no="+p.id.slice(2),
+  description:"[도매처 링크 관리 TEST]"} : p);
 function matched(where: ReturnType<typeof productListWhere>) {
   return fixtures.filter(p =>
     (!where.status || p.status === where.status) &&
@@ -101,10 +105,14 @@ describe("실제 관리자 목록 진입점 렌더 (격리된 fixture DB)", () =
     qa.requireAdmin.mockResolvedValue({ id: "qa" });
     qa.category.mockResolvedValue([{ slug: "qa-cat", name: "검수 카테고리" }]);
     qa.groupBy.mockResolvedValue([]);
-    qa.settingFind.mockResolvedValue([]);
+    qa.settingFind.mockImplementation(async ({where})=>[29,52,53].filter(n=>where.key.in.includes("admin:supplier-availability:v1:qa"+n)).map(n=>({
+      key:"admin:supplier-availability:v1:qa"+n,
+      value:JSON.stringify({v:n===52?1:2,productId:"qa"+n,supplierNo:String(n),checkedAt:"2026-12-29T11:00:00.000Z",state:"CLEAR",
+        ...(n===52?{}:{priorSoldOutAt:"2026-12-28T09:00:00.000Z",restockedAt:"2026-12-29T09:00:00.000Z"})})
+    })));
     qa.hidden.mockImplementation(async (_tx, query) => {
       const ready = matched(productListWhere(query, "HIDDEN")).filter(p => Number(p.id.slice(2)) >= 30);
-      return { verifiedIds: ready.map(p => p.id), reviews: new Map(ready.map(p => [p.id, { ready: true, reasons: [], checkedAt: "2026-12-28T10:00:00.000Z" }])), capacityBlocked: false };
+      return { verifiedIds: ready.map(p => p.id), restockedIds: ready.filter(p=>p.id==="qa53").map(p=>p.id), reviews: new Map(ready.map(p => [p.id, { ready: true, reasons: [], checkedAt: "2026-12-28T10:00:00.000Z" }])), capacityBlocked: false };
     });
     qa.count.mockImplementation(async ({ where }) => matched(where).length);
     qa.findMany.mockImplementation(async ({ where, skip, take }) => matched(where).slice(skip, skip + take));
@@ -119,7 +127,7 @@ describe("실제 관리자 목록 진입점 렌더 (격리된 fixture DB)", () =
     const html = await page({ status: "HIDDEN", per: "50" });
     expect(qa.requireAdmin).toHaveBeenCalledOnce();
     expect(qa.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { status: "HIDDEN" }, skip: 0, take: 50 }));
-    expect(html).toContain("전체 55개 · 판매중 1개 · 전체 숨김 53개 · 보류상품 29개 · 최근 검수완료 숨김 24개");
+    expect(html).toContain("전체 55개 · 판매중 1개 · 전체 숨김 53개 · 보류상품 29개 · 검수완료 숨김 24개");
     expect(html).toContain("판매 보류");
     expect(html).toContain("숨김");
     expect(html).toContain("품목-1");
@@ -158,7 +166,7 @@ describe("실제 관리자 목록 진입점 렌더 (격리된 fixture DB)", () =
     }));
     expect(html).toContain("품목-53");
     expect(html).not.toContain("품목-54");
-    expect(html).toContain("전체 1개 · 판매중 0개 · 전체 숨김 1개 · 보류상품 0개 · 최근 검수완료 숨김 1개");
+    expect(html).toContain("전체 1개 · 판매중 0개 · 전체 숨김 1개 · 보류상품 0개 · 검수완료 숨김 1개");
     expect(html).toContain('name="status" value="HIDDEN"');
     expect(html).toContain('name="per" value="50"');
     expect(html).toContain("back=%2Fadmin%2Fproducts%3Fq%3Dqa53%26status%3DHIDDEN%26per%3D50");
@@ -166,7 +174,7 @@ describe("실제 관리자 목록 진입점 렌더 (격리된 fixture DB)", () =
 
   it("빈 보류 목록은 정확한 검색 결과 안내 및 탭 0개", async () => {
     const html = await page({ status: "HIDDEN", q: "QA54" });
-    expect(html).toContain("전체 1개 · 판매중 1개 · 전체 숨김 0개 · 보류상품 0개 · 최근 검수완료 숨김 0개");
+    expect(html).toContain("전체 1개 · 판매중 1개 · 전체 숨김 0개 · 보류상품 0개 · 검수완료 숨김 0개");
     expect(html).toContain("검색 결과가 없습니다.");
     expect(html).not.toContain("품목-54");
   });
@@ -178,18 +186,38 @@ describe("실제 관리자 목록 진입점 렌더 (격리된 fixture DB)", () =
     expect(qa.findMany).not.toHaveBeenCalled();
   });
 
-  it("새 보류/최근 검수완료 숨김 필터는 분리되고 검색 및 페이지 이동 유지", async () => {
+  it("새 보류/검수완료 숨김 필터는 분리되고 검색 및 페이지 이동 유지", async () => {
     const hold = await page({status:"HOLD",page:"2"});
     expect(hold).toContain("품목-21"); expect(hold).not.toContain("품목-30<");
     expect(hold).toContain("back=%2Fadmin%2Fproducts%3Fstatus%3DHOLD%26page%3D2");
     expect(hold).toContain("보류 · 숨김");
     const ready = await page({status:"VERIFIED_HIDDEN",page:"2"});
     expect(ready).toContain("품목-50"); expect(ready).not.toContain("품목-29<");
-    expect(ready).toContain("검수완료 숨김"); expect(ready).toContain("도매처 확인:");
+    expect(ready).toContain("검수완료 숨김"); expect(ready).toContain("상품 검수:");
     expect(ready).toContain("back=%2Fadmin%2Fproducts%3Fstatus%3DVERIFIED_HIDDEN%26page%3D2");
     const searched = await page({status:"VERIFIED_HIDDEN",q:"qa53"});
     expect(searched).toContain("품목-53"); expect(searched).not.toContain("품목-52<");
     expect(searched).toContain('name="status" value="VERIFIED_HIDDEN"');
-    expect(searched).toContain("전체 1개 · 판매중 0개 · 전체 숨김 1개 · 보류상품 0개 · 최근 검수완료 숨김 1개");
+    expect(searched).toContain("전체 1개 · 판매중 0개 · 전체 숨김 1개 · 보류상품 0개 · 검수완료 숨김 1개");
+  });
+  it("재판매 가능 필터 only ready hidden restock IDs, including search and edit return", async () => {
+    const html=await page({status:"RESTOCKED",q:"qa53"});
+    expect(html).toContain("재판매 가능 1개");
+    expect(html).toContain("품목-53");
+    expect(html).toContain("(재판매 가능)");
+    expect(html).toContain("도매처 재입고 확인: 2026-12-29 18:00 KST");
+    expect(html).not.toContain("품목-54");
+    expect(html).toContain('name="status" value="RESTOCKED"');
+    expect(html).toContain("back=%2Fadmin%2Fproducts%3Fq%3Dqa53%26status%3DRESTOCKED");
+    const empty=await page({status:"RESTOCKED"});
+    expect(empty).toContain("품목-53");
+    expect(empty).not.toContain("품목-30<");
+    const held=await page({status:"HOLD",q:"qa29"});
+    expect(held).toContain("(도매처 재입고 확인)");
+    expect(held).not.toContain("(재판매 가능)");
+    const normal=await page({status:"VERIFIED_HIDDEN",q:"qa52"});
+    expect(normal).toContain("도매처 판매가능 확인: 2026-12-29 20:00 KST");
+    expect(normal).not.toContain("(재판매 가능)");
+    expect(qa.setStatus).not.toHaveBeenCalled();
   });
 });
