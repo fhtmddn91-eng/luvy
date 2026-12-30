@@ -26,12 +26,25 @@ export async function saveLovemallVerification(id: string, _prev: VerificationFo
   if (form.get("confirmed") !== "yes" || !validLovemallVerification(proposed)) {
     return { error: "도매처 원본번호·상품명·공급가·권장가·옵션·판매가능 확인 및 일시(KST)를 정확히 입력하세요." };
   }
-  const receipt: LovemallVerification = proposed;
   try {
     const result = await db.$transaction(async tx => {
-      const current = await readLovemallReview(tx, id, receipt);
+      let receipt: LovemallVerification = proposed;
+      let current = await readLovemallReview(tx, id, receipt);
       if (!current || current.product.status !== "HIDDEN") return { error: "러브몰 검수 대상 숨김 상품만 확인 기록을 저장할 수 있습니다." };
-      const { product, review, previous } = current;
+      const previous = current.previous;
+      if (previous?.v === 2) {
+        // A verification action can preserve the existing exact exception but can
+        // never create or change one (only the verified NEW import grants it).
+        if (previous.productId !== receipt.productId || previous.supplierNo !== receipt.supplierNo ||
+            previous.actualName !== receipt.actualName || previous.rawSupply !== receipt.rawSupply ||
+            previous.recommendedRetail !== receipt.recommendedRetail)
+          return { error: "기존 권장가 상한 예외의 원본·가격 변경은 별도 검토가 필요합니다." };
+        receipt = { ...receipt, v: 2, pricePolicy: "RETAIL_CAP", wholesale: previous.wholesale, net: previous.net, margin: previous.margin };
+        if (!validLovemallVerification(receipt)) return { error: "기존 권장가 상한 예외 검수 기록 확인 필요" };
+        current = await readLovemallReview(tx, id, receipt);
+        if (!current) return { error: "도매처 검수 대상/원본 정보 변경" };
+      }
+      const { product, review } = current;
       if (!review.ready) return { error: review.reasons.join(" · ") };
       if (previous && previous.checkedAt > receipt.checkedAt) return { error: "기존 확인보다 오래된 자료입니다." };
       if (previous && previous.checkedAt === receipt.checkedAt) {

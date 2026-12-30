@@ -6,7 +6,7 @@ import { db } from "@/lib/db";
 import { revalidatePath } from "next/cache";
 import { planVerifiedLovemallBatch } from "@/lib/import/lovemallBatchPlan";
 import { loadVerifiedLovemallImage, verifiedLovemallImageUrl, MAX_BATCH_IMAGE_BYTES, type VerifiedImage } from "@/lib/import/lovemallBatchImages";
-import { designateLovemall, evaluateLovemallPublication, lovemallCatalogIdentities, lovemallVerificationKey, validLovemallVerification } from "@/lib/lovemallPublishGuard";
+import { designateLovemall, evaluateLovemallPublication, lovemallCatalogIdentities, lovemallVerificationKey, validLovemallVerification, type LovemallVerification } from "@/lib/lovemallPublishGuard";
 import { supplierAvailabilityKey } from "@/lib/adminSupplierAvailability";
 import { publicDescription } from "@/lib/productDescription";
 const MAX_PRODUCTS=5, MAX_IMAGES=20;
@@ -76,13 +76,16 @@ export async function commitVerifiedLovemallImport(input:unknown,token:string){
         const imagePath=(u:string)=>"/uploads/"+img(u).name;
         const assets=[...r.mainImages.map((u,i)=>({kind:"MAIN",url:imagePath(u),sortOrder:i,bytes:img(u).bytes,originalSha256:img(u).sha256})),...r.detailImages.map((u,i)=>({kind:"DETAIL",url:imagePath(u),sortOrder:i,bytes:img(u).bytes,originalSha256:img(u).sha256}))];
         const product=await tx.product.create({data:{name:r.name,brand:"기타 브랜드",sku:row.sku,categorySlug:r.categorySlug,description:desc,image:imagePath(r.mainImages[0]),basePrice:r.recommendedRetail,status:"HIDDEN",publishRequestedAt:null,trackStock:false,stock:0,sourceUrl:url,sourceId:"lovemall:"+r.sourceNo,categories:{create:{categorySlug:r.categorySlug}},priceTiers:{create:{minQty:1,unitPrice:row.wholesale}},...(r.optionPolicy==="GENERAL_ONLY"?{options:{create:{name:"일반포장",unitPrice:0,stock:0,trackStock:false,sortOrder:0,active:true}}}:{}),assets:{create:assets}}});
-        const receipt={v:1 as const,productId:product.id,supplierNo:r.sourceNo,checkedAt:r.checkedAt,actualName:r.name,rawSupply:r.rawSupply,recommendedRetail:r.recommendedRetail,optionPolicy:r.optionPolicy,nameReview:[]};
+        const attestation={productId:product.id,supplierNo:r.sourceNo,checkedAt:r.checkedAt,actualName:r.name,rawSupply:r.rawSupply,recommendedRetail:r.recommendedRetail,optionPolicy:r.optionPolicy,nameReview:[]};
+        const receipt:LovemallVerification=row.pricePolicy==="RETAIL_CAP"
+          ? {v:2,...attestation,pricePolicy:"RETAIL_CAP",wholesale:row.wholesale,net:row.net,margin:row.margin}
+          : {v:1,...attestation};
         if(!validLovemallVerification(receipt))throw Error("RECEIPT");
         const key=lovemallVerificationKey(product.id),value=JSON.stringify(receipt);
         const availability={v:1,productId:product.id,supplierNo:r.sourceNo,checkedAt:r.checkedAt,state:"CLEAR"};
         await tx.setting.createMany({data:[{key,value},{key:supplierAvailabilityKey(product.id),value:JSON.stringify(availability)}]});
         await tx.importJob.create({data:{source:"lovemall",sourceId:product.sourceId!,sourceUrl:url,status:"DONE",rawTitle:r.name,koTitle:r.name,imageCount:assets.length,productId:product.id}});
-        await tx.auditLog.create({data:{actorId:admin.id,actorName:(admin.companyName||admin.email).slice(0,120),actorRole:admin.role,action:"PRODUCT_IMPORT",target:"product",targetId:product.id,summary:(r.name+" 러브몰 검수 완료 신규 숨김 등록").slice(0,300),meta:JSON.stringify({state:"HIDDEN",sku:row.sku,receipt,rightsConfirmed:true,rawSupplierSource:r.sourceUrl,sourceCategory:r.sourceCategory,margin:row.margin,paidCost:row.paidCost,wholesale:row.wholesale,assets:assets.map(a=>({kind:a.kind,bytes:a.bytes,sha256:a.originalSha256}))})}});
+        await tx.auditLog.create({data:{actorId:admin.id,actorName:(admin.companyName||admin.email).slice(0,120),actorRole:admin.role,action:"PRODUCT_IMPORT",target:"product",targetId:product.id,summary:(r.name+" 러브몰 검수 완료 신규 숨김 등록").slice(0,300),meta:JSON.stringify({state:"HIDDEN",sku:row.sku,receipt,rightsConfirmed:true,rawSupplierSource:r.sourceUrl,sourceCategory:r.sourceCategory,margin:row.margin,net:row.net,pricePolicy:row.pricePolicy,targetWholesale:row.targetWholesale,retailEqual:row.retailEqual,paidCost:row.paidCost,wholesale:row.wholesale,assets:assets.map(a=>({kind:a.kind,bytes:a.bytes,sha256:a.originalSha256}))})}});
         inserted.push({id:product.id,sku:row.sku,sourceNo:r.sourceNo});
       }
       const high=Math.max(fresh.floor,...inserted.map(p=>Number(p.sku.slice(1))));
@@ -95,7 +98,7 @@ export async function commitVerifiedLovemallImport(input:unknown,token:string){
         const rec=await tx.setting.findUniqueOrThrow({where:{key:lovemallVerificationKey(id)}});
         const a=await tx.setting.findUniqueOrThrow({where:{key:supplierAvailabilityKey(id)}});
         const proof=JSON.parse(rec.value);
-        if(!validLovemallVerification(proof)||!evaluateLovemallPublication(p,after,proof,a.value).ready||p.status!=="HIDDEN"||p.publishRequestedAt||p.stock!==0||p.trackStock||p.categorySlug!==r.categorySlug||p.categories.length!==1||p.categories[0].categorySlug!==r.categorySlug||p.assets.length!==r.mainImages.length+r.detailImages.length||publicDescription(p.description,true).includes("공급가:"))throw Error("VERIFY");
+        if((row.pricePolicy==="RETAIL_CAP")!==(proof.v===2)||!validLovemallVerification(proof)||!evaluateLovemallPublication(p,after,proof,a.value).ready||p.status!=="HIDDEN"||p.publishRequestedAt||p.stock!==0||p.trackStock||p.categorySlug!==r.categorySlug||p.categories.length!==1||p.categories[0].categorySlug!==r.categorySlug||p.assets.length!==r.mainImages.length+r.detailImages.length||publicDescription(p.description,true).includes("공급가:"))throw Error("VERIFY");
         for(const [kind,urls] of [["MAIN",r.mainImages],["DETAIL",r.detailImages]] as const){
           const assets=p.assets.filter(a=>a.kind===kind).sort((a,b)=>a.sortOrder-b.sortOrder);
           if(assets.length!==urls.length)throw Error("VERIFY");
