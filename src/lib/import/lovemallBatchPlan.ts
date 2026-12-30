@@ -2,7 +2,7 @@ import "server-only";
 import { assertCompleteCatalog, ADMIN_CATALOG_MAX_ROWS } from "@/lib/catalogCapacity";
 import { exactLovemallLink, designateLovemall, lovemallSourceClaims } from "@/lib/lovemallPublishGuard";
 import { validCheckedAt, validSupplierNo } from "@/lib/adminSupplierAvailability";
-import { suggestedWholesale } from "@/lib/hiddenCatalogRules";
+import { calculateLovemallPricing, isRestrictedLovemallExceptionName, type LovemallPricing } from "@/lib/lovemallPricing";
 import { sourceById } from "./sources";
 
 export const MAX_VERIFIED_IMPORT_BATCH = 20;
@@ -31,7 +31,7 @@ export type VerifiedLovemallInput = {
 };
 export type BatchCatalogRow = {id:string;name:string;sku:string|null;sourceId:string|null;sourceUrl:string;description:string};
 export type BatchCategory = {slug:string;parentSlug:string|null;active:boolean};
-type Entry = {sourceNo:string;reasons:string[]} & ({ready:false}|{ready:true;input:VerifiedLovemallInput;sku:string;wholesale:number;paidCost:number;net:number;margin:number});
+type Entry = {sourceNo:string;reasons:string[]} & ({ready:false}|{ready:true;input:VerifiedLovemallInput;sku:string;wholesale:number;paidCost:number;net:number;margin:number;pricePolicy:LovemallPricing["policy"];targetWholesale:number;retailEqual:boolean});
 const requestedKeys = ["sourceNo","sourceUrl","name","rawSupply","recommendedRetail","sourceCategory","categorySlug","optionPolicy","checkedAt","available","rightsConfirmed","mainImages","detailImages"].sort();
 
 /**
@@ -72,6 +72,7 @@ export function planVerifiedLovemallBatch(input:unknown, rows:BatchCatalogRow[],
     if(!clean(r.name))reasons.push("원본 상품명 불명확");
     else if(names.has(normal(r.name))||(nameCounts.get(normal(r.name))??0)>1)reasons.push("동일 상품명 원본 대조 필요");
     else if(!compactName(r.name)||compactNames.has(compactName(r.name))||(compactCounts.get(compactName(r.name))??0)>1)reasons.push("유사 표기 상품명 원본 대조 필요");
+    if(clean(r.name)&&isRestrictedLovemallExceptionName(r.name))reasons.push("러브몰 제한 브랜드 제외");
     if(!STANDARD.has(r.sourceCategory)||!matchesCategory(r.sourceUrl,r.sourceCategory))reasons.push("특별공급/원본 카테고리 제외");
     const cat=categoryMap.get(r.categorySlug);
     if(!cat?.active||!cat.parentSlug||categoryMap.get(cat.parentSlug)?.active!==true||cats.some(c=>c.active&&c.parentSlug===cat.slug))reasons.push("활성 세부 카테고리 확인 필요");
@@ -80,13 +81,13 @@ export function planVerifiedLovemallBatch(input:unknown, rows:BatchCatalogRow[],
     if(r.optionPolicy!=="NONE"&&r.optionPolicy!=="GENERAL_ONLY")reasons.push("일반포장 또는 실제 무옵션 확인 필요");
     if(!validImages(r.mainImages)||!validImages(r.detailImages))reasons.push("대표/상세 이미지 URL 확인 필요");
     const paid=money(r.rawSupply)?Math.ceil(r.rawSupply*11/10):0;
-    const price=paid?suggestedWholesale(paid):null;
-    if(!money(r.recommendedRetail)||!price||price.sale>r.recommendedRetail)reasons.push("원본 가격 또는 목표 마진 확인 필요");
+    const price=paid&&money(r.recommendedRetail)?calculateLovemallPricing(paid,r.recommendedRetail):null;
+    if(!price)reasons.push("원본 가격 또는 권장가 이내 양의 순이익 확인 필요");
     if(rows.length+planned>=ADMIN_CATALOG_MAX_ROWS)reasons.push("카탈로그 한도 초과");
     if(reasons.length)return blocked();
     let sku:string;
     do { if(++next>=999_999){reasons.push("품번 한도 확인 필요");return blocked();} sku="A"+next; } while(skuClaims.has(sku));
     skuClaims.add(sku);planned++;
-    return {sourceNo,ready:true,reasons,input:r,sku,wholesale:price!.sale,paidCost:paid,net:price!.net,margin:price!.margin};
+    return {sourceNo,ready:true,reasons,input:r,sku,wholesale:price!.sale,paidCost:paid,net:price!.net,margin:price!.margin,pricePolicy:price!.policy,targetWholesale:price!.targetSale,retailEqual:price!.retailEqual};
   });
 }

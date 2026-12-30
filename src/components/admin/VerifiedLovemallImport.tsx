@@ -11,15 +11,19 @@ export function VerifiedLovemallImport(){
  return <details className="border border-hairline bg-white" data-testid="verified-lovemall-import">
  <summary className="cursor-pointer px-5 py-4 text-sm font-bold">러브몰 검수 완료 상품 숨김 일괄등록</summary>
  <div className="border-t border-hairline px-5 py-5 space-y-3">
- <p className="text-sm">원본 가격·옵션·공급·이미지 사용권·세부 분류를 확인한 신규 상품의 검수 JSON을 1~5개씩 넣으세요. 특별공급, 중복, 불명확한 상품 및 가격 충돌은 등록하지 않습니다. 기존 상품은 수정하지 않으며 자동 판매 전환은 없습니다.</p>
+ <p className="text-sm">원본 가격·옵션·공급·이미지 사용권·세부 분류를 확인한 신규 상품의 검수 JSON을 1~5개씩 넣으세요. 특별공급·제한 브랜드·중복·불명확한 상품은 제외합니다. 목표 순마진 15% 도매가가 원본 권장가를 초과할 때만 100원 단위로 원본 권장가 이내의 최고 도매가를 적용하며, 순이익이 양수일 때만 등록합니다. 기존 상품은 수정하지 않으며 자동 판매 전환은 없습니다.</p>
  <label className="block text-xs font-semibold" htmlFor="verified-lovemall-payload">원본 검수 목록 JSON</label>
  <textarea id="verified-lovemall-payload" className="block w-full border p-2 font-mono text-xs" rows={6} value={raw} disabled={pending} onChange={e=>{setRaw(e.target.value);setPreview(null);setMessage("");}} placeholder='[{"sourceNo":"...","sourceUrl":"https://0625.co.kr/...","...":"..."}]'/>
  <button type="button" className={btnPrimary} onClick={load} disabled={pending||!raw.trim()}>숨김 등록 사전검수</button>
  {preview&&<div className="space-y-2"><p role="status">신규 검수 {preview.readyCount}/{preview.plan.length}개 · 기존 전체 {preview.total}개</p>
- <div className="overflow-auto"><table className="w-full text-xs"><thead><tr><th>원본번호</th><th>품번·상품명</th><th>권장가 / 도매가</th><th>마진·검수</th></tr></thead><tbody>{preview.plan.map((p,i)=><tr key={p.sourceNo+"-"+i} className="border-t"><td>{p.sourceNo}</td><td>{p.ready?p.sku+" · "+p.input.name:"보류"}</td><td>{p.ready?p.input.recommendedRetail+" / "+p.wholesale:"-"}</td><td>{p.ready?(p.margin*100).toFixed(2)+"% · 이미지 "+(p.input.mainImages.length+p.input.detailImages.length)+"장":p.reasons.join(" · ")}</td></tr>)}</tbody></table></div>
+ <VerifiedLovemallPreviewTable plan={preview.plan} />
  <p className="text-xs">저장 시 최신 전체 중복과 실제 이미지 바이트를 재검수합니다. 보류가 있으면 제외 후 새로 사전검수하세요.</p>
  <button type="button" className={btnPrimary} onClick={save} disabled={pending||preview.readyCount!==preview.plan.length||!preview.readyCount}>{preview.readyCount}개 숨김 신규등록</button>
  </div>}
  {message&&<p role="status" className="text-sm">{message}</p>}
  </div></details>;
+}
+
+export function VerifiedLovemallPreviewTable({plan}:{plan:Preview["plan"]}) {
+ return ( <div className="overflow-auto"><table className="w-full text-xs"><thead><tr><th>원본번호</th><th>품번·상품명</th><th>권장가 / 도매가</th><th>마진·검수</th></tr></thead><tbody>{plan.map((p,i)=><tr key={p.sourceNo+"-"+i} className="border-t"><td>{p.sourceNo}</td><td>{p.ready?p.sku+" · "+p.input.name:"보류"}</td><td>{p.ready?p.input.recommendedRetail+" / "+p.wholesale:"-"}</td><td>{p.ready?<><span>순이익 {p.net.toLocaleString("ko-KR")}원 · 순마진 {(p.margin*100).toFixed(2)}% · 이미지 {p.input.mainImages.length+p.input.detailImages.length}장</span>{p.pricePolicy==="RETAIL_CAP"&&<span className="block font-semibold text-amber-800">저마진 예외 · 15% 목표 도매가 {p.targetWholesale.toLocaleString("ko-KR")}원 초과 방지</span>}{p.retailEqual&&<span className="block font-semibold text-amber-800">주의: 도매가 = 권장가 · 거래처 판매차익 0원</span>}</>:p.reasons.join(" · ")}</td></tr>)}</tbody></table></div>);
 }

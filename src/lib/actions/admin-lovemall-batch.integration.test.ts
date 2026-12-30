@@ -6,8 +6,11 @@ vi.mock("next/cache",()=>({revalidatePath:()=>{}}));
 vi.mock("@/lib/db",async()=>{const{PrismaClient}=await import("@prisma/client");return{db:config.ok?new PrismaClient({datasourceUrl:config.url}):null};});
 import {db} from "@/lib/db";
 import {previewVerifiedLovemallImport,commitVerifiedLovemallImport} from "./admin-lovemall-batch";
-import {readLovemallReview,lovemallVerificationKey} from "@/lib/lovemallPublishGuard";
+import {readLovemallReview,lovemallVerificationKey,requestLovemallPublication,parseLovemallVerification} from "@/lib/lovemallPublishGuard";
 import {hiddenReviewSnapshot} from "@/lib/adminHiddenReview";
+import {saveLovemallVerification} from "./admin-lovemall-verification";
+import {createBulkPreview,applyBulkBatch} from "@/lib/adminBulkPublish";
+import {supplierAvailabilityKey} from "@/lib/adminSupplierAvailability";
 import {publicDescription} from "@/lib/productDescription";
 import {loadVerifiedLovemallImage,verifiedLovemallImageUrl} from "@/lib/import/lovemallBatchImages";
 import type {VerifiedLovemallInput} from "@/lib/import/lovemallBatchPlan";
@@ -87,6 +90,74 @@ describe.skipIf(!config.ok)("isolated PostgreSQL verified hidden import",()=>{
  });
  it("watermark retained after deletion (isolated test only); new SKU above previous max",async()=>{
   const created=await db.product.findUniqueOrThrow({where:{sourceId:"lovemall:810012"}});await db.product.delete({where:{id:created.id}});const p=await preview([item("810013")]);expect(p.plan[0]).toMatchObject({sku:"A"+(Number(created.sku!.slice(1))+1)});
+ });
+ it("new lower-margin verified batch preserves original retail and v2 receipt; guards single/bulk/reverify and legacy remain exact",async()=>{
+  const initial=await db.product.findMany({orderBy:{id:"asc"},include:{priceTiers:true,options:true}});
+  const data=[
+   {...item("810020","NONE"),rawSupply:800,recommendedRetail:1000},
+   {...item("810021"),rawSupply:11500,recommendedRetail:15900},
+   {...item("810022"),rawSupply:35000,recommendedRetail:49000},
+   {...item("810023","NONE"),rawSupply:800,recommendedRetail:1049},
+  ].map(r=>({...r,checkedAt:new Date(Date.now()-2*3600e3).toISOString()}));
+  const p=await preview(data);
+  expect(p.readyCount).toBe(4);expect(p.plan.map(x=>x.ready&&[x.pricePolicy,x.wholesale,x.net,x.retailEqual])).toEqual([["RETAIL_CAP",1000,68,true],["RETAIL_CAP",15900,2187,true],["RETAIL_CAP",49000,7135,true],["RETAIL_CAP",1000,68,false]]);
+  mockImages();const result=await commitVerifiedLovemallImport(data,p.token);
+  expect(result).toMatchObject({saved:4});if(!("saved" in result))throw Error(result.error);
+  const ids=result.inserted.map(x=>x.id), newSet=new Set(ids);
+  const after=await db.product.findMany({orderBy:{id:"asc"},include:{priceTiers:true,options:true}});
+  expect(after.filter(x=>!newSet.has(x.id))).toEqual(initial);
+  for (const [i,id] of ids.entries()){
+   const product=after.find(x=>x.id===id)!;
+   expect(product).toMatchObject({status:"HIDDEN",basePrice:data[i].recommendedRetail,priceTiers:[{minQty:1,unitPrice:Math.floor(data[i].recommendedRetail/100)*100}],stock:0,trackStock:false});
+   const rec=await db.setting.findUniqueOrThrow({where:{key:lovemallVerificationKey(id)}}),parsed=parseLovemallVerification(rec.value);
+   expect(parsed).toMatchObject({v:2,pricePolicy:"RETAIL_CAP",wholesale:product.priceTiers[0].unitPrice,net:i===0||i===3?68:i===1?2187:7135});
+   expect((await readLovemallReview(db,id))?.review).toMatchObject({ready:true,exceptionRecorded:true});
+   expect(publicDescription(product.description,true)).not.toMatch(/저마진|RETAIL_CAP|순이익|공급가|0625\.co\.kr|참고가/);
+   const audit=await db.auditLog.findFirstOrThrow({where:{targetId:id,action:"PRODUCT_IMPORT"}});
+   expect(JSON.parse(audit.meta)).toMatchObject({pricePolicy:"RETAIL_CAP",wholesale:product.priceTiers[0].unitPrice,net:(parsed as {net:number}).net,retailEqual:i!==3});
+  }
+  const current=await db.product.findUniqueOrThrow({where:{id:ids[0]}});
+  const form=new FormData();
+  const local=new Date(Date.now()+9*3600e3).toISOString().slice(0,16);
+  for(const [k,v] of Object.entries({supplierNo:data[0].sourceNo,actualName:data[0].name,rawSupply:"800",recommendedRetail:"1000",checkedAt:local,optionPolicy:"NONE",confirmed:"yes",nameReview:"[]"}))form.set(k,v);
+  expect(await saveLovemallVerification(ids[0],{},form)).toHaveProperty("saved");
+  expect(await db.product.findUniqueOrThrow({where:{id:ids[0]}})).toEqual(current);
+  expect((await readLovemallReview(db,ids[0]))?.previous).toMatchObject({v:2,pricePolicy:"RETAIL_CAP",wholesale:1000,net:68});
+  form.set("rawSupply","799");expect(await saveLovemallVerification(ids[0],{},form)).toHaveProperty("error");
+  expect(await db.product.findUniqueOrThrow({where:{id:ids[0]}})).toEqual(current);
+  // Existing v1/manual low-price record cannot claim the new-import exception, even with matching capped price.
+  const good=await db.setting.findUniqueOrThrow({where:{key:lovemallVerificationKey(ids[1])}}),r:Record<string,unknown>=JSON.parse(good.value);
+  const legacy={v:1,productId:r.productId,supplierNo:r.supplierNo,checkedAt:r.checkedAt,actualName:r.actualName,rawSupply:r.rawSupply,recommendedRetail:r.recommendedRetail,optionPolicy:r.optionPolicy,nameReview:r.nameReview};
+  await db.setting.update({where:{key:good.key},data:{value:JSON.stringify(legacy)}});
+  expect((await readLovemallReview(db,ids[1]))?.review.ready).toBe(false);
+  expect(await requestLovemallPublication(ids[1])).toMatchObject({state:"pending"});
+  expect((await db.product.findUniqueOrThrow({where:{id:ids[1]}})).status).toBe("HIDDEN");
+  await db.setting.update({where:{key:good.key},data:{value:good.value}});
+  // A modified price tier or actual supplier SOLD_OUT still prevents publication.
+  const tier=await db.priceTier.findFirstOrThrow({where:{productId:ids[2]}});
+  await db.priceTier.update({where:{id:tier.id},data:{unitPrice:tier.unitPrice-100}});
+  expect(await requestLovemallPublication(ids[2])).toMatchObject({state:"pending"});
+  await db.priceTier.update({where:{id:tier.id},data:{unitPrice:tier.unitPrice}});
+  const avail=await db.setting.findUniqueOrThrow({where:{key:supplierAvailabilityKey(ids[2])}});
+  await db.setting.update({where:{key:avail.key},data:{value:JSON.stringify({...JSON.parse(avail.value),state:"SOLD_OUT"})}});
+  expect(await requestLovemallPublication(ids[2])).toMatchObject({state:"pending"});
+  await db.setting.update({where:{key:avail.key},data:{value:avail.value}});
+  // Correct old v2 record remains ready even beyond 24h; bulk and single must agree.
+  const expired=await db.setting.findUniqueOrThrow({where:{key:lovemallVerificationKey(ids[3])}});
+  await db.setting.update({where:{key:expired.key},data:{value:JSON.stringify({...JSON.parse(expired.value),checkedAt:new Date(Date.now()-48*3600e3).toISOString()})}});
+  const list=await db.$transaction(async tx=>hiddenReviewSnapshot(tx,"",await tx.category.findMany(),Date.now()),{isolationLevel:"RepeatableRead"});
+  expect(ids.every(id=>list.verifiedIds.includes(id))).toBe(true);
+  const original=await db.product.findUniqueOrThrow({where:{id:ids[3]}});
+  const pub=await db.$transaction(tx=>createBulkPreview(tx,{q:"",status:"ALL",mode:"ids",ids:[ids[3]],target:"ACTIVE"},"QA",Date.now()),{isolationLevel:"RepeatableRead"});
+  expect(pub.eligible.map(x=>x.id)).toEqual([ids[3]]);
+  const bulk=await db.$transaction(tx=>applyBulkBatch(tx,pub.batches[0].token,{id:"QA",role:"ADMIN",companyName:"QA",email:"qa@example.invalid"},Date.now()),{isolationLevel:"Serializable"});
+  expect(bulk.published).toEqual([ids[3]]);
+  expect(await db.product.findUniqueOrThrow({where:{id:ids[3]}})).toEqual({...original,status:"ACTIVE"});
+  expect(await requestLovemallPublication(ids[0])).toMatchObject({state:"active"});
+  expect(await db.product.findUniqueOrThrow({where:{id:ids[0]}})).toEqual({...current,status:"ACTIVE"});
+  const blocked=[{...item("810024"),rawSupply:876,recommendedRetail:1000},{...item("810025"),name:"TENGA QA",rawSupply:5000,recommendedRetail:7000}];
+  const rejected=await preview(blocked);expect(rejected.readyCount).toBe(0);const countsBefore=await counts();
+  expect(await commitVerifiedLovemallImport(blocked,rejected.token)).toHaveProperty("error");expect(await counts()).toEqual(countsBefore);
  });
  it("actual 3,000-row catalogue imports five and preserves all existing identities",async()=>{
    const start=await db.product.count();const rows=Array.from({length:3000-start},(_,i)=>({id:"capacity-"+i,name:"CAPACITY QA "+i,brand:"QA",sku:"C"+i,description:"no source",categorySlug:"batch-leaf",basePrice:0,status:i%2?"HIDDEN":"ACTIVE"}));
