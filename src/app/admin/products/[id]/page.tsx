@@ -7,7 +7,7 @@ import { updateProduct } from "@/lib/actions/admin-products";
 import { PageHeader, Panel } from "@/components/ui/Panel";
 import { getAllCategories } from "@/lib/categories";
 import { ProductAssetsManager } from "@/components/admin/ProductAssetsManager";
-import { safeAdminReturnPath } from "@/lib/adminReturnPath";
+import { safeProductReturnPath } from "@/lib/adminReturnPath";
 import { hasSupplierLinkPilot, pilotSupplierLink } from "@/lib/supplierLinkPilot";
 import { SupplierLinkPilot } from "@/components/admin/SupplierLinkPilot";
 import { LovemallVerificationPanel } from "@/components/admin/LovemallVerificationPanel";
@@ -27,7 +27,7 @@ export default async function EditProductPage({
   await requireAdmin();
   const { id } = await params;
   const { editAsset, back } = await searchParams;
-  const backHref = safeAdminReturnPath(back, "/admin/products");
+  const backHref = safeProductReturnPath(back);
   const product = await db.product.findUnique({
     where: { id },
     include: {
