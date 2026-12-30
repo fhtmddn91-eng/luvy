@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { productListWhere } from "@/lib/adminProductList";
 import { ADMIN_CATALOG_MAX_ROWS } from "@/lib/catalogCapacity";
@@ -17,9 +18,9 @@ type Product = Prisma.ProductGetPayload<{ include: {
   priceTiers: true; options: true; categories: true;
   assets: { select: { kind: true; url: true; translateStatus: true } };
 } }>;
-type Review = { ready: boolean; reasons: string[]; checkedAt?: string };
+type Review = { ready: boolean; reasons: string[]; checkedAt?: string; fingerprint?: string };
 
-export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: string, categories: Category[], now: number) {
+export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: string, categories: Category[], now: number, onlyIds?: string[]) {
   // Do not truncate the duplicate universe. Above the established limit, all
   // hidden products remain held until a complete comparison is possible.
   const catalogCount = await tx.product.count();
@@ -29,9 +30,9 @@ export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: 
   const [catalog, products] = await Promise.all([
     lovemallCatalogIdentities(tx),
     tx.product.findMany({
-      where: productListWhere(query, "HIDDEN"),
-      include: { priceTiers: true, options: true, categories: true,
-        assets: { select: { kind: true, url: true, translateStatus: true } } },
+      where: { AND: [productListWhere(query, "HIDDEN"), ...(onlyIds ? [{ id: { in: onlyIds } }] : [])] },
+      include: { priceTiers: { orderBy: { id: "asc" } }, options: { orderBy: { id: "asc" } }, categories: { orderBy: { categorySlug: "asc" } },
+        assets: { select: { kind: true, url: true, translateStatus: true }, orderBy: { id: "asc" } } },
     }),
   ]);
   const keys = products.flatMap(p => [lovemallVerificationKey(p.id), supplierAvailabilityKey(p.id)]);
@@ -90,7 +91,10 @@ export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: 
       reasons.push("이미지 번역 검수 필요");
     if (p.trackStock || p.stock !== 0) reasons.push("위탁 자체 재고 기준 확인 필요");
     const ready = reasons.length === 0;
-    reviews.set(p.id, { ready, reasons: [...new Set(reasons)], ...(receipt ? { checkedAt: receipt.checkedAt } : {}) });
+    const relevantCategories = p.categories.map(c => [catBySlug.get(c.categorySlug), catBySlug.get(catBySlug.get(c.categorySlug)?.parentSlug ?? "")]);
+    // Fingerprint never leaves the server except inside a signed, opaque per-row hash.
+    const fingerprint = ready ? createHash("sha256").update(JSON.stringify([p, raw, availability, relevantCategories])).digest("hex") : undefined;
+    reviews.set(p.id, { ready, reasons: [...new Set(reasons)], ...(receipt ? { checkedAt: receipt.checkedAt } : {}), fingerprint });
     if (ready) verifiedIds.push(p.id);
   }
   return { verifiedIds, reviews, capacityBlocked: false };
