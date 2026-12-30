@@ -6,6 +6,8 @@ import { parseSupplierAvailability, supplierAvailabilityKey, validCheckedAt, val
 import { detailProductName } from "@/lib/productNameCorrection";
 import { calculateLovemallPricing, isRestrictedLovemallExceptionName } from "@/lib/lovemallPricing";
 
+import { calculateLovemallSizes, type SizeProof, type LovemallSizePricing } from "@/lib/lovemallSizePricing";
+
 export const LOVEMALL_VERIFICATION_ACTION = "PRODUCT_LOVEMALL_VERIFICATION";
 import { ADMIN_CATALOG_MAX_ROWS as MAX_CATALOG, assertCompleteCatalog } from "@/lib/catalogCapacity";
 const PREFIX = "admin:lovemall-publish-verification:v1:";
@@ -57,12 +59,13 @@ export async function findLovemallSourceConflict(tx: Prisma.TransactionClient, n
 type OptionPolicy = "NONE" | "GENERAL_ONLY";
 type VerificationFields = {
   productId: string; supplierNo: string; checkedAt: string; actualName: string;
-  rawSupply: number; recommendedRetail: number; optionPolicy: OptionPolicy;
+  rawSupply: number; recommendedRetail: number; optionPolicy: OptionPolicy | "SIZE";
   nameReview: string[]; // exact set of same-name candidates verified distinct by operator; never treated as source identity.
 };
 export type LovemallVerification =
-  | (VerificationFields & { v: 1 })
-  | (VerificationFields & { v: 2; pricePolicy: "RETAIL_CAP"; wholesale: number; net: number; margin: number });
+  | (VerificationFields & { v: 1; optionPolicy: OptionPolicy })
+  | (VerificationFields & { v: 2; optionPolicy: OptionPolicy; pricePolicy: "RETAIL_CAP"; wholesale: number; net: number; margin: number })
+  | (VerificationFields & { v: 3; optionPolicy: "SIZE"; sizeProof: SizeProof; sizePricing: LovemallSizePricing });
 const validPrice = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n <= 100_000_000;
 export function validLovemallVerification(v: unknown): v is LovemallVerification {
   const r = v as LovemallVerification | null;
@@ -70,11 +73,17 @@ export function validLovemallVerification(v: unknown): v is LovemallVerification
     /^[A-Za-z0-9_-]{1,200}$/.test(r.productId) && validSupplierNo(r.supplierNo) && validCheckedAt(r.checkedAt) &&
     Date.parse(r.checkedAt) <= Date.now()+60_000 && typeof r.actualName === "string" && r.actualName.trim() === r.actualName &&
     r.actualName.length > 0 && r.actualName.length <= 300 && validPrice(r.rawSupply) && validPrice(r.recommendedRetail) &&
-    (r.optionPolicy === "NONE" || r.optionPolicy === "GENERAL_ONLY") &&
+    (r.optionPolicy === "NONE" || r.optionPolicy === "GENERAL_ONLY" || r.optionPolicy === "SIZE") &&
     Array.isArray(r.nameReview) && r.nameReview.length <= MAX_CATALOG &&
     r.nameReview.every(id => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id)) &&
     JSON.stringify(r.nameReview) === JSON.stringify([...new Set(r.nameReview)].sort());
   if (!valid || !r) return false;
+  if (r.v === 3) {
+    if (r.optionPolicy !== "SIZE" || Object.keys(r).length !== 11 || isRestrictedLovemallExceptionName(r.actualName)) return false;
+    const sizes = calculateLovemallSizes(r.rawSupply, r.recommendedRetail, r.sizeProof);
+    return !!sizes && JSON.stringify(sizes) === JSON.stringify(r.sizePricing);
+  }
+  if (r.optionPolicy !== "NONE" && r.optionPolicy !== "GENERAL_ONLY") return false;
   if (r.v === 1) return Object.keys(r).length === 9;
   if (r.v !== 2 || Object.keys(r).length !== 13 || r.pricePolicy !== "RETAIL_CAP" || isRestrictedLovemallExceptionName(r.actualName)) return false;
   const price = calculateLovemallPricing(Math.ceil(r.rawSupply * 11 / 10), r.recommendedRetail);
@@ -105,8 +114,12 @@ export function evaluateLovemallPublication(
   const actualName = detailProductName(p.description);
   const rawSupply = link?.listedSupply ?? null;
   const recommendedRetail = uniqueRetail(p.description);
-  const price = link?.estimatedPaid && recommendedRetail ? calculateLovemallPricing(link.estimatedPaid, recommendedRetail) : null;
-  const expectedWholesale = price?.sale ?? null;
+  const sizePricing = record?.v === 3 && rawSupply && recommendedRetail ? calculateLovemallSizes(rawSupply, recommendedRetail, record.sizeProof) : null;
+  const sizeRecorded = !!sizePricing && record?.v === 3 && validLovemallVerification(record) &&
+    record.productId === p.id && record.supplierNo === supplierNo && record.actualName === actualName &&
+    record.rawSupply === rawSupply && record.recommendedRetail === recommendedRetail;
+  const price = record?.v === 3 ? (sizePricing?.representative.price ?? null) : link?.estimatedPaid && recommendedRetail ? calculateLovemallPricing(link.estimatedPaid, recommendedRetail) : null;
+  const expectedWholesale = sizePricing?.baseWholesale ?? price?.sale ?? null;
   const capRecorded = price?.policy === "RETAIL_CAP" && record?.v === 2 && validLovemallVerification(record) &&
     record.productId === p.id && record.supplierNo === supplierNo && record.actualName === actualName &&
     record.rawSupply === rawSupply && record.recommendedRetail === recommendedRetail &&
@@ -131,10 +144,13 @@ export function evaluateLovemallPublication(
 
   // A reduced-margin exception is granted only by the new verified hidden importer,
   // never from a legacy v1/absent receipt, ad-hoc manual price, or time expiry.
-  if (price?.policy === "RETAIL_CAP" && !capRecorded)
+  if (price?.policy === "RETAIL_CAP" && !capRecorded && !sizeRecorded)
     reasons.push("신규 숨김 등록의 권장가 상한 저마진 예외 검수 기록 필요");
   if (record?.v === 2 && (!capRecorded || isRestrictedLovemallExceptionName(p.name)))
     reasons.push("권장가 상한 예외 기록·제한 브랜드 확인 필요");
+
+  if (record?.v === 3 && !sizeRecorded)
+    reasons.push("검증된 신규 사이즈 옵션 원본·가격·구성 기록 확인 필요");
 
   const stock = parseSupplierAvailability(availabilityRaw);
   if (availabilityRaw && (!stock || stock.productId !== p.id || stock.supplierNo !== supplierNo ||
@@ -144,6 +160,12 @@ export function evaluateLovemallPublication(
   if (!record || record.productId !== p.id || record.supplierNo !== supplierNo || record.actualName !== actualName ||
       record.rawSupply !== rawSupply || record.recommendedRetail !== recommendedRetail) {
     reasons.push("도매처 현재 판매가능·가격·옵션 실물 확인 기록 필요");
+  } else if (record.optionPolicy === "SIZE") {
+    const opts = [...p.options].sort((a,b)=>a.sortOrder-b.sortOrder);
+    if (!sizeRecorded || !sizePricing || opts.length !== sizePricing.variants.length || opts.some((o,i)=>{
+      const v=sizePricing.variants[i];
+      return o.name!==v.label || o.unitPrice!==v.unitPrice || o.stock!==0 || o.trackStock || !o.active || o.sortOrder!==i;
+    })) reasons.push("검증된 사이즈 옵션 이름·수량·도매가·자체재고·순서와 실제 옵션 불일치");
   } else if (record.optionPolicy === "NONE") {
     if (p.options.length !== 0) reasons.push("확인된 무옵션 상품과 실제 옵션 불일치");
   } else {
@@ -154,7 +176,7 @@ export function evaluateLovemallPublication(
   if (record && JSON.stringify(record.nameReview) !== JSON.stringify(sameNameIds))
     reasons.push("동일 상품명 후보의 실제 원본번호 대조 확인 필요");
   // Own stock 0 is not supplier sold-out, and lack of options is not evidence of a verified optionless source.
-  return { ready: reasons.length === 0, reasons, supplierNo, actualName, rawSupply, recommendedRetail, expectedWholesale, price, exceptionRecorded: !!capRecorded, record, nameMatches };
+  return { ready: reasons.length === 0, reasons, supplierNo, actualName, rawSupply, recommendedRetail, expectedWholesale, price, exceptionRecorded: !!capRecorded || !!sizeRecorded && price?.policy === "RETAIL_CAP", sizePricing, sizeRecorded, record, nameMatches };
 }
 
 const productQuery = {
@@ -171,6 +193,24 @@ export async function readLovemallReview(tx: Prisma.TransactionClient, id: strin
   const availabilityRaw = settings.find(s => s.key === supplierAvailabilityKey(id))?.value;
   const previous = parseLovemallVerification(raw);
   const review = evaluateLovemallPublication(product, catalog, proposal ?? previous, availabilityRaw);
+  // The new size receipt never bypasses the active leaf and membership criteria
+  // used by the verified importer and bulk review when requested singly.
+  if ((proposal ?? previous)?.v === 3) {
+    const [categories, memberships] = await Promise.all([
+      tx.category.findMany(),
+      tx.productCategory.findMany({where:{productId:id}}),
+    ]);
+    const bySlug = new Map(categories.map(c=>[c.slug,c]));
+    const validLeaf=(slug:string)=>{
+      const c=bySlug.get(slug);
+      return !!c?.active && !!c.parentSlug && bySlug.get(c.parentSlug)?.active===true &&
+        !categories.some(x=>x.active&&x.parentSlug===slug);
+    };
+    if (!validLeaf(product.categorySlug) || !memberships.some(c=>c.categorySlug===product.categorySlug) ||
+        memberships.some(c=>!validLeaf(c.categorySlug))) {
+      review.ready=false; review.reasons.push("활성 세부 카테고리 및 신규 사이즈 분류 확인 필요");
+    }
+  }
   if (raw !== undefined && !previous) {
     review.ready = false; review.reasons.push("기존 도매처 검수 기록 검토 필요");
   }
