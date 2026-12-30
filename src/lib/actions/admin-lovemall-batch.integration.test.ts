@@ -14,6 +14,7 @@ import {supplierAvailabilityKey} from "@/lib/adminSupplierAvailability";
 import {publicDescription} from "@/lib/productDescription";
 import {loadVerifiedLovemallImage,verifiedLovemallImageUrl} from "@/lib/import/lovemallBatchImages";
 import type {VerifiedLovemallInput} from "@/lib/import/lovemallBatchPlan";
+import { optionUnitPrice } from "@/lib/options";
 import sharp from "sharp";
 const source=(id:string)=>"https://0625.co.kr/product/detail.html?product_no="+id;
 const item=(id:string,policy:"NONE"|"GENERAL_ONLY"="GENERAL_ONLY"):VerifiedLovemallInput=>({sourceNo:id,sourceUrl:source(id),name:"QA batch "+id,rawSupply:9500,recommendedRetail:27900,sourceCategory:"코스튬",categorySlug:"batch-leaf",optionPolicy:policy,checkedAt:new Date().toISOString(),available:true,rightsConfirmed:true,mainImages:["https://0625.co.kr/web/product/qa-"+id+".png"],detailImages:["https://ecimg.cafe24img.com/pg128b78942755025/lc0625/web/upload/qa-"+id+".png"]});
@@ -158,6 +159,90 @@ describe.skipIf(!config.ok)("isolated PostgreSQL verified hidden import",()=>{
   const blocked=[{...item("810024"),rawSupply:876,recommendedRetail:1000},{...item("810025"),name:"TENGA QA",rawSupply:5000,recommendedRetail:7000}];
   const rejected=await preview(blocked);expect(rejected.readyCount).toBe(0);const countsBefore=await counts();
   expect(await commitVerifiedLovemallImport(blocked,rejected.token)).toHaveProperty("error");expect(await counts()).toEqual(countsBefore);
+ });
+ it("single native size-axis import: preserves old rows, creates exact options/absolute prices, v3 receipt and single/bulk gates",async()=>{
+  const oldRows=await db.product.findMany({orderBy:{id:"asc"},include:{priceTiers:true,options:true}});
+  const sizeProof={axis:"사이즈",singleAxisConfirmed:true,packageCompositionConfirmed:true,options:[
+   {label:"S",additionalSupply:0,selectedRawSupply:9500,available:true},
+   {label:"M",additionalSupply:1000,selectedRawSupply:10500,available:true},
+   {label:"L",additionalSupply:2000,selectedRawSupply:11500,available:true},
+  ]};
+  const data={...item("810090"),optionPolicy:"SIZE",sizeProof,checkedAt:new Date(Date.now()-2*3600e3).toISOString()};
+  for(const invalid of [
+   {...data,sizeProof:{...sizeProof,options:[{...sizeProof.options[0],selectedRawSupply:0}]}},
+   {...data,sizeProof:{...sizeProof,options:[sizeProof.options[0],{...sizeProof.options[1],label:"Ｓ"}]}},
+   {...data,sizeProof:{...sizeProof,options:[sizeProof.options[0],{...sizeProof.options[1],available:false}]}},
+   {...data,sizeProof:{...sizeProof,packageCompositionConfirmed:false}},
+   {...data,rightsConfirmed:false},{...data,available:false},{...data,optionPolicy:"NONE"},
+   {...data,recommendedRetail:1000},{...data,name:"TENGA QA"},
+  ])expect((await preview([invalid])).readyCount).toBe(0);
+  const p=await preview([data]);expect(p.readyCount).toBe(1);
+  const ready=p.plan[0];if(!ready.ready||!ready.sizePricing)throw Error("size");
+  const oldCounts=await counts();mockImages();
+  expect(await commitVerifiedLovemallImport([{...data,sizeProof:{...sizeProof,options:[...sizeProof.options].reverse()}}],p.token)).toHaveProperty("error");
+  expect(await counts()).toEqual(oldCounts);
+  const r=await commitVerifiedLovemallImport([data],p.token);if(!("saved" in r))throw Error(r.error);
+  expect(r.saved).toBe(1);const id=r.inserted[0].id;
+  const product=await db.product.findUniqueOrThrow({where:{id},include:{options:{orderBy:{sortOrder:"asc"}},priceTiers:true}});
+  expect(product).toMatchObject({status:"HIDDEN",publishRequestedAt:null,stock:0,trackStock:false,basePrice:27900});
+  expect(product.options.map(o=>[o.name,o.stock,o.trackStock,o.active])).toEqual([["S",0,false,true],["M",0,false,true],["L",0,false,true]]);
+  expect(product.options.map(o=>optionUnitPrice(o,product.priceTiers,1))).toEqual(ready.sizePricing.variants.map(v=>v.price.sale));
+  expect(product.options[0].unitPrice).toBe(0);expect(product.options[1].unitPrice).toBeGreaterThan(product.priceTiers[0].unitPrice);
+  expect((await db.product.findMany({where:{id:{not:id}},orderBy:{id:"asc"},include:{priceTiers:true,options:true}}))).toEqual(oldRows);
+  const receipt=await db.setting.findUniqueOrThrow({where:{key:lovemallVerificationKey(id)}});
+  expect(parseLovemallVerification(receipt.value)).toMatchObject({v:3,optionPolicy:"SIZE",sizeProof,sizePricing:ready.sizePricing});
+  expect((await readLovemallReview(db,id))?.review).toMatchObject({ready:true,sizeRecorded:true});
+  expect(publicDescription(product.description,true)).not.toMatch(/sizeProof|selectedRawSupply|공급가|0625\.co\.kr|참고가/);
+  expect((await preview([data])).readyCount).toBe(0);
+  const form=new FormData();for(const [k,v] of Object.entries({supplierNo:data.sourceNo,actualName:data.name,rawSupply:"9500",recommendedRetail:"27900",checkedAt:new Date(Date.now()+9*3600e3).toISOString().slice(0,16),optionPolicy:"SIZE",confirmed:"yes",nameReview:"[]",sizeConfirmed:"yes",sizeProof:JSON.stringify(sizeProof)}))form.set(k,v);
+  expect(await saveLovemallVerification(id,{},form)).toHaveProperty("saved");
+  form.set("sizeConfirmed","no");expect(await saveLovemallVerification(id,{},form)).toHaveProperty("error");form.set("sizeConfirmed","yes");
+  form.set("sizeProof",JSON.stringify({...sizeProof,options:[...sizeProof.options].reverse()}));expect(await saveLovemallVerification(id,{},form)).toHaveProperty("error");form.set("sizeProof",JSON.stringify(sizeProof));
+  form.set("optionPolicy","NONE");expect(await saveLovemallVerification(id,{},form)).toHaveProperty("error");form.set("optionPolicy","SIZE");
+  const legacy=await db.product.findFirstOrThrow({where:{sourceId:"lovemall:810002"}});form.set("supplierNo","810002");form.set("actualName",legacy.name);expect(await saveLovemallVerification(legacy.id,{},form)).toHaveProperty("error");
+  const opt=product.options[1];
+  for(const patch of [{unitPrice:opt.unitPrice-100},{name:"X"},{sortOrder:9},{active:false},{stock:1},{trackStock:true}]){
+   await db.productOption.update({where:{id:opt.id},data:patch});
+   expect(await requestLovemallPublication(id)).toMatchObject({state:"pending"});
+   await db.productOption.update({where:{id:opt.id},data:{unitPrice:opt.unitPrice,name:opt.name,sortOrder:opt.sortOrder,active:true,stock:0,trackStock:false}});
+  }
+  await db.category.update({where:{slug:"batch-leaf"},data:{active:false}});
+  expect(await requestLovemallPublication(id)).toMatchObject({state:"pending"});
+  const heldBulk=await db.$transaction(tx=>createBulkPreview(tx,{q:"",status:"ALL",mode:"ids",ids:[id],target:"ACTIVE"},"QA",Date.now()),{isolationLevel:"RepeatableRead"});
+  expect(heldBulk.eligible).toHaveLength(0);
+  await db.category.update({where:{slug:"batch-leaf"},data:{active:true}});
+  const avail=await db.setting.findUniqueOrThrow({where:{key:supplierAvailabilityKey(id)}});
+  await db.setting.update({where:{key:avail.key},data:{value:JSON.stringify({...JSON.parse(avail.value),state:"SOLD_OUT"})}});
+  expect(await requestLovemallPublication(id)).toMatchObject({state:"pending"});
+  await db.setting.update({where:{key:avail.key},data:{value:avail.value}});
+  const current=await db.setting.findUniqueOrThrow({where:{key:receipt.key}});
+  const bad=JSON.parse(current.value);bad.sizePricing.variants[1].price.net++;
+  await db.setting.update({where:{key:receipt.key},data:{value:JSON.stringify(bad)}});
+  expect(await requestLovemallPublication(id)).toMatchObject({state:"pending"});
+  await db.setting.update({where:{key:receipt.key},data:{value:JSON.stringify({...JSON.parse(current.value),checkedAt:new Date(Date.now()-48*3600e3).toISOString()})}});
+  expect((await readLovemallReview(db,id))?.review.ready).toBe(true);
+  const bulk=await db.$transaction(tx=>createBulkPreview(tx,{q:"",status:"ALL",mode:"ids",ids:[id],target:"ACTIVE"},"QA",Date.now()),{isolationLevel:"RepeatableRead"});
+  expect(bulk.eligible.map(x=>x.id)).toEqual([id]);
+  expect(await requestLovemallPublication(id)).toMatchObject({state:"active"});
+  expect((await db.product.findUniqueOrThrow({where:{id}})).status).toBe("ACTIVE");
+ });
+ it("size-specific reduced margin is verified; base uses minimum native buyable variant; bulk activation preserves all option data",async()=>{
+  const sizeProof={axis:"SIZE",singleAxisConfirmed:true,packageCompositionConfirmed:true,options:[
+   {label:"S",additionalSupply:10,selectedRawSupply:810,available:true},
+   {label:"M",additionalSupply:20,selectedRawSupply:820,available:true},
+  ]};
+  const data={...item("810091"),rawSupply:800,recommendedRetail:1049,optionPolicy:"SIZE",sizeProof};
+  const p=await preview([data]);const row=p.plan[0];expect(row).toMatchObject({ready:true,wholesale:1000,retailEqual:false});
+  if(!row.ready||!row.sizePricing)throw Error("size");
+  expect(row.sizePricing.variants.every(v=>v.price.net>0&&v.price.policy==="RETAIL_CAP"&&v.unitPrice===0)).toBe(true);
+  mockImages();const r=await commitVerifiedLovemallImport([data],p.token);if(!("saved" in r))throw Error(r.error);
+  const id=r.inserted[0].id,before=await db.product.findUniqueOrThrow({where:{id},include:{options:true,priceTiers:true}});
+  expect(before.status).toBe("HIDDEN");expect(before.basePrice).toBe(1049);
+  expect((await readLovemallReview(db,id))?.review).toMatchObject({ready:true,sizeRecorded:true,exceptionRecorded:true});
+  const pub=await db.$transaction(tx=>createBulkPreview(tx,{q:"",status:"ALL",mode:"ids",ids:[id],target:"ACTIVE"},"QA",Date.now()),{isolationLevel:"RepeatableRead"});
+  expect(pub.eligible.map(x=>x.id)).toEqual([id]);
+  const bulk=await db.$transaction(tx=>applyBulkBatch(tx,pub.batches[0].token,{id:"QA",role:"ADMIN",companyName:"QA",email:"qa@example.invalid"},Date.now()),{isolationLevel:"Serializable"});
+  expect(bulk.published).toEqual([id]);expect(await db.product.findUniqueOrThrow({where:{id},include:{options:true,priceTiers:true}})).toEqual({...before,status:"ACTIVE"});
  });
  it("actual 3,000-row catalogue imports five and preserves all existing identities",async()=>{
    const start=await db.product.count();const rows=Array.from({length:3000-start},(_,i)=>({id:"capacity-"+i,name:"CAPACITY QA "+i,brand:"QA",sku:"C"+i,description:"no source",categorySlug:"batch-leaf",basePrice:0,status:i%2?"HIDDEN":"ACTIVE"}));

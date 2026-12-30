@@ -75,11 +75,13 @@ export async function commitVerifiedLovemallImport(input:unknown,token:string){
         const img=(u:string)=>{const x=images.get(u);if(!x)throw Error("IMAGE_VERIFY");return x;};
         const imagePath=(u:string)=>"/uploads/"+img(u).name;
         const assets=[...r.mainImages.map((u,i)=>({kind:"MAIN",url:imagePath(u),sortOrder:i,bytes:img(u).bytes,originalSha256:img(u).sha256})),...r.detailImages.map((u,i)=>({kind:"DETAIL",url:imagePath(u),sortOrder:i,bytes:img(u).bytes,originalSha256:img(u).sha256}))];
-        const product=await tx.product.create({data:{name:r.name,brand:"기타 브랜드",sku:row.sku,categorySlug:r.categorySlug,description:desc,image:imagePath(r.mainImages[0]),basePrice:r.recommendedRetail,status:"HIDDEN",publishRequestedAt:null,trackStock:false,stock:0,sourceUrl:url,sourceId:"lovemall:"+r.sourceNo,categories:{create:{categorySlug:r.categorySlug}},priceTiers:{create:{minQty:1,unitPrice:row.wholesale}},...(r.optionPolicy==="GENERAL_ONLY"?{options:{create:{name:"일반포장",unitPrice:0,stock:0,trackStock:false,sortOrder:0,active:true}}}:{}),assets:{create:assets}}});
+        const product=await tx.product.create({data:{name:r.name,brand:"기타 브랜드",sku:row.sku,categorySlug:r.categorySlug,description:desc,image:imagePath(r.mainImages[0]),basePrice:r.recommendedRetail,status:"HIDDEN",publishRequestedAt:null,trackStock:false,stock:0,sourceUrl:url,sourceId:"lovemall:"+r.sourceNo,categories:{create:{categorySlug:r.categorySlug}},priceTiers:{create:{minQty:1,unitPrice:row.wholesale}},...(r.optionPolicy==="GENERAL_ONLY"?{options:{create:{name:"일반포장",unitPrice:0,stock:0,trackStock:false,sortOrder:0,active:true}}}:r.optionPolicy==="SIZE"&&row.sizePricing?{options:{create:row.sizePricing.variants.map((v,i)=>({name:v.label,unitPrice:v.unitPrice,stock:0,trackStock:false,sortOrder:i,active:true}))}}:{}),assets:{create:assets}}});
         const attestation={productId:product.id,supplierNo:r.sourceNo,checkedAt:r.checkedAt,actualName:r.name,rawSupply:r.rawSupply,recommendedRetail:r.recommendedRetail,optionPolicy:r.optionPolicy,nameReview:[]};
-        const receipt:LovemallVerification=row.pricePolicy==="RETAIL_CAP"
-          ? {v:2,...attestation,pricePolicy:"RETAIL_CAP",wholesale:row.wholesale,net:row.net,margin:row.margin}
-          : {v:1,...attestation};
+        const receipt:LovemallVerification=r.optionPolicy==="SIZE"
+          ? {v:3,...attestation,optionPolicy:"SIZE",sizeProof:r.sizeProof,sizePricing:row.sizePricing!}
+          : row.pricePolicy==="RETAIL_CAP"
+          ? {v:2,...attestation,optionPolicy:r.optionPolicy,pricePolicy:"RETAIL_CAP",wholesale:row.wholesale,net:row.net,margin:row.margin}
+          : {v:1,...attestation,optionPolicy:r.optionPolicy};
         if(!validLovemallVerification(receipt))throw Error("RECEIPT");
         const key=lovemallVerificationKey(product.id),value=JSON.stringify(receipt);
         const availability={v:1,productId:product.id,supplierNo:r.sourceNo,checkedAt:r.checkedAt,state:"CLEAR"};
@@ -98,7 +100,7 @@ export async function commitVerifiedLovemallImport(input:unknown,token:string){
         const rec=await tx.setting.findUniqueOrThrow({where:{key:lovemallVerificationKey(id)}});
         const a=await tx.setting.findUniqueOrThrow({where:{key:supplierAvailabilityKey(id)}});
         const proof=JSON.parse(rec.value);
-        if((row.pricePolicy==="RETAIL_CAP")!==(proof.v===2)||!validLovemallVerification(proof)||!evaluateLovemallPublication(p,after,proof,a.value).ready||p.status!=="HIDDEN"||p.publishRequestedAt||p.stock!==0||p.trackStock||p.categorySlug!==r.categorySlug||p.categories.length!==1||p.categories[0].categorySlug!==r.categorySlug||p.assets.length!==r.mainImages.length+r.detailImages.length||publicDescription(p.description,true).includes("공급가:"))throw Error("VERIFY");
+        if((r.optionPolicy==="SIZE"?proof.v!==3:(row.pricePolicy==="RETAIL_CAP"?proof.v!==2:proof.v!==1))||!validLovemallVerification(proof)||!evaluateLovemallPublication(p,after,proof,a.value).ready||p.status!=="HIDDEN"||p.publishRequestedAt||p.stock!==0||p.trackStock||p.categorySlug!==r.categorySlug||p.categories.length!==1||p.categories[0].categorySlug!==r.categorySlug||p.assets.length!==r.mainImages.length+r.detailImages.length||publicDescription(p.description,true).includes("공급가:"))throw Error("VERIFY");
         for(const [kind,urls] of [["MAIN",r.mainImages],["DETAIL",r.detailImages]] as const){
           const assets=p.assets.filter(a=>a.kind===kind).sort((a,b)=>a.sortOrder-b.sortOrder);
           if(assets.length!==urls.length)throw Error("VERIFY");

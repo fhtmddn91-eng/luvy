@@ -1,5 +1,6 @@
 "use server";
 
+import { calculateLovemallSizes } from "@/lib/lovemallSizePricing";
 import { db } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
@@ -23,15 +24,32 @@ export async function saveLovemallVerification(id: string, _prev: VerificationFo
     actualName: String(form.get("actualName") ?? "").trim(), rawSupply: money("rawSupply"), recommendedRetail: money("recommendedRetail"),
     optionPolicy: String(form.get("optionPolicy") ?? ""), nameReview,
   };
-  if (form.get("confirmed") !== "yes" || !validLovemallVerification(proposed)) {
+  let proposal: unknown = proposed;
+  if (proposed.optionPolicy === "SIZE") {
+    if (form.get("sizeConfirmed") !== "yes") return {error:"각 사이즈의 실물 선택 가격·공급·구성 확인이 필요합니다."};
+    try {
+      const sizeProof: unknown = JSON.parse(String(form.get("sizeProof") ?? ""));
+      proposal = {...proposed,v:3,sizeProof,sizePricing:calculateLovemallSizes(proposed.rawSupply, proposed.recommendedRetail, sizeProof)};
+    } catch {return {error:"사이즈 확인 기록 형식 오류"};}
+  }
+  if (form.get("confirmed") !== "yes" || !validLovemallVerification(proposal)) {
     return { error: "도매처 원본번호·상품명·공급가·권장가·옵션·판매가능 확인 및 일시(KST)를 정확히 입력하세요." };
   }
   try {
     const result = await db.$transaction(async tx => {
-      let receipt: LovemallVerification = proposed;
+      let receipt: LovemallVerification = proposal;
       let current = await readLovemallReview(tx, id, receipt);
       if (!current || current.product.status !== "HIDDEN") return { error: "러브몰 검수 대상 숨김 상품만 확인 기록을 저장할 수 있습니다." };
       const previous = current.previous;
+      if (previous?.v === 3 || receipt.v === 3) {
+        if (previous?.v !== 3 || receipt.v !== 3 ||
+            previous.productId !== receipt.productId || previous.supplierNo !== receipt.supplierNo ||
+            previous.actualName !== receipt.actualName || previous.rawSupply !== receipt.rawSupply ||
+            previous.recommendedRetail !== receipt.recommendedRetail ||
+            JSON.stringify(previous.sizeProof) !== JSON.stringify(receipt.sizeProof) ||
+            JSON.stringify(previous.sizePricing) !== JSON.stringify(receipt.sizePricing))
+          return {error:"사이즈는 검증된 신규 등록의 정확한 옵션·가격 기록만 재확인 가능합니다."};
+      }
       if (previous?.v === 2) {
         // A verification action can preserve the existing exact exception but can
         // never create or change one (only the verified NEW import grants it).
@@ -39,7 +57,7 @@ export async function saveLovemallVerification(id: string, _prev: VerificationFo
             previous.actualName !== receipt.actualName || previous.rawSupply !== receipt.rawSupply ||
             previous.recommendedRetail !== receipt.recommendedRetail)
           return { error: "기존 권장가 상한 예외의 원본·가격 변경은 별도 검토가 필요합니다." };
-        receipt = { ...receipt, v: 2, pricePolicy: "RETAIL_CAP", wholesale: previous.wholesale, net: previous.net, margin: previous.margin };
+        receipt = { ...receipt, v: 2, optionPolicy:receipt.optionPolicy as "NONE"|"GENERAL_ONLY", pricePolicy: "RETAIL_CAP", wholesale: previous.wholesale, net: previous.net, margin: previous.margin };
         if (!validLovemallVerification(receipt)) return { error: "기존 권장가 상한 예외 검수 기록 확인 필요" };
         current = await readLovemallReview(tx, id, receipt);
         if (!current) return { error: "도매처 검수 대상/원본 정보 변경" };
