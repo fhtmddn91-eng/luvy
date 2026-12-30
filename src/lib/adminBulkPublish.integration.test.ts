@@ -16,12 +16,12 @@ const source=(n:number)=>"https://0625.co.kr/product/detail.html?product_no="+(9
 const name=(n:number)=>"QA Neutral "+n;
 const preview=(input:unknown,at=Date.now())=>db.$transaction(t=>createBulkPreview(t,input,actor.id,at),{isolationLevel:"RepeatableRead",timeout:30000});
 const apply=(token:string,at=Date.now())=>db.$transaction(t=>applyBulkBatch(t,token,actor,at),{isolationLevel:"Serializable",timeout:30000});
-const all=(status="ALL",q="")=>({q,status,mode:"all"});
-const selected=(ids:string[])=>({q:"",status:"ALL",mode:"ids",ids});
+const all=(status="ALL",q="",target:"ACTIVE"|"HIDDEN"="ACTIVE")=>({q,status,mode:"all",target});
+const selected=(ids:string[],target:"ACTIVE"|"HIDDEN"="ACTIVE")=>({q:"",status:"ALL",mode:"ids",ids,target});
 const entry={name:"일반포장",unitPrice:0,stock:0,trackStock:false,sortOrder:0,active:true};
 describe("bulk selection validation",()=>{
  it("fails closed on invalid filter/IDs or ambiguous selection",()=>{
- for(const v of [null,{}, {q:"",mode:"all",status:"UNKNOWN"},{...selected([id(1),id(1)])},{...all(),ids:[id(1)]},{...selected([])}])expect(()=>parseBulkSelection(v)).toThrow();
+ for(const v of [null,{}, {q:"",mode:"all",status:"UNKNOWN"}, {q:"",mode:"all",status:"ALL"}, {...all(),target:"DELETE"},{...selected([id(1),id(1)])},{...all(),ids:[id(1)]},{...selected([])}])expect(()=>parseBulkSelection(v)).toThrow();
  expect(parseBulkSelection(all())).toEqual(all());
  });
 });
@@ -108,5 +108,38 @@ describe.skipIf(!allowed)("actual isolated PostgreSQL bulk publish",()=>{
   const after=await db.product.findMany({orderBy:{id:"asc"},include:{priceTiers:true,options:true,assets:true,categories:true}});
   const set=new Set(published);expect(after).toEqual(before.map(x=>set.has(x.id)?{...x,status:"ACTIVE"}:x));
   expect(await db.product.count({where:{status:"HIDDEN"}})).toBe(p.excluded.length);
+ },120000);
+
+ it("bulk hide only ACTIVE, stale/pending state held, target tamper rejected and replay never re-hides",async()=>{
+  const initial=await preview(selected([id(8),id(9),id(1220)],"HIDDEN"));
+  expect(initial.target).toBe("HIDDEN");expect(initial.eligible.map(x=>x.id)).toEqual([id(8),id(9)]);
+  expect(initial.excluded[0].reasons).toEqual(["이미 숨김"]);
+  const token=initial.batches[0].token;
+  const [body,mac]=token.split(".");
+  const tampered=Buffer.from(JSON.stringify({...JSON.parse(Buffer.from(body,"base64url").toString()),target:"ACTIVE"})).toString("base64url")+"."+mac;
+  expect(()=>decode(tampered,actor.id)).toThrow();
+  await db.product.update({where:{id:id(9)},data:{name:"QA changed"}});
+  const before=await db.product.findUniqueOrThrow({where:{id:id(8)},include:{priceTiers:true,options:true,assets:true,categories:true}});
+  const result=await apply(token);
+  expect(result.target).toBe("HIDDEN");expect(result.published).toEqual([id(8)]);expect(result.excluded[0].id).toBe(id(9));
+  expect(await db.product.findUniqueOrThrow({where:{id:id(8)},include:{priceTiers:true,options:true,assets:true,categories:true}})).toEqual({...before,status:"HIDDEN"});
+  await db.product.update({where:{id:id(8)},data:{status:"ACTIVE"}});
+  expect(await apply(token)).toEqual(result);
+  expect((await db.product.findUniqueOrThrow({where:{id:id(8)}})).status).toBe("ACTIVE");
+  await db.product.update({where:{id:id(10)},data:{publishRequestedAt:new Date()}});
+  const pending=await preview(selected([id(10)],"HIDDEN"));expect(pending.eligible).toHaveLength(0);expect(pending.excluded[0].reasons.join()).toContain("판매 요청");
+  expect(await db.auditLog.count({where:{action:"PRODUCT_BULK_HIDE"}})).toBe(1);
+ });
+ it("actual 1200+ active bulk hide across bounded batches, only status updates; no source proof needed",async()=>{
+  const p=await preview(all("ALL","","HIDDEN"));
+  expect(p.eligible.length).toBeGreaterThan(1200);
+  const before=await db.product.findMany({orderBy:{id:"asc"},include:{priceTiers:true,options:true,assets:true,categories:true}});
+  const ids:string[]=[];
+  for(const b of p.batches){const r=await apply(b.token);expect(r.target).toBe("HIDDEN");expect(r.excluded).toEqual([]);ids.push(...r.published);}
+  expect(ids.sort()).toEqual(p.eligible.map(x=>x.id).sort());
+  const set=new Set(ids);
+  expect(await db.product.findMany({orderBy:{id:"asc"},include:{priceTiers:true,options:true,assets:true,categories:true}})).toEqual(before.map(x=>set.has(x.id)?{...x,status:"HIDDEN"}:x));
+  const soldout=await preview(selected([id(1220)]));expect(soldout.eligible).toHaveLength(0);
+  expect(soldout.excluded[0].reasons.join()).toContain("품절");
  },120000);
 });
