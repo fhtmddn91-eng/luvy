@@ -6,7 +6,7 @@
  * 외부 주소로 튕기는(open redirect) 통로가 되지 않게 여기서 거른다.
  */
 import { describe, it, expect } from "vitest";
-import { safeAdminReturnPath } from "./adminReturnPath";
+import { safeAdminReturnPath, safeProductReturnPath } from "./adminReturnPath";
 
 describe("safeAdminReturnPath — 목록 복귀 주소 거르기", () => {
   it("목록 주소에 페이지·검색이 붙은 상대 경로는 그대로 통과", () => {
@@ -39,4 +39,13 @@ describe("safeAdminReturnPath — 목록 복귀 주소 거르기", () => {
     expect(safeAdminReturnPath("/admin/products/abc123", "/admin/products")).toBe("/admin/products");
     expect(safeAdminReturnPath("/admin/products/new", "/admin/products")).toBe("/admin/products");
   });
+});
+
+describe("same-name product edit return allowlist",()=>{
+ it("accepts the exact review list and query, not external/hidden subpaths",()=>{
+  expect(safeProductReturnPath("/admin/products/same-name-review?q=QA&page=2&history=MISSING")).toBe("/admin/products/same-name-review?q=QA&page=2&history=MISSING");
+  expect(safeProductReturnPath("/admin/products?s=QA")).toBe("/admin/products?s=QA");
+  for(const x of ["/admin/products/same-name-review/x","//evil.example/admin/products/same-name-review",String.raw`/admin/products/same-name-review?x=\evil`,"/admin/products/same-name-review?x=\nX"])
+    expect(safeProductReturnPath(x)).toBe("/admin/products");
+ });
 });
