@@ -72,7 +72,7 @@ export function BulkPublishSelection({children,pageIds,q,status,total}:{children
    <button type="button" disabled={busy||locked||!(mode==="all"?total:selected.length)} onClick={inspect} className="bg-ink-deep px-4 py-2 font-semibold text-white disabled:opacity-40">적용 전 검수</button>
    {!(mode==="all"?total:selected.length)&&<span className="text-xs text-muted">상품을 먼저 선택하세요.</span>}
   </div>
-  <p className="mt-2 text-xs text-muted">판매중은 최근 24시간 내 검수 완료 상품만 전환하고, 숨김은 현재 판매중인 상품만 전환합니다. 상태 변경은 확인 버튼을 누른 후에만 진행합니다. 완료될 때까지 이 화면을 유지해주세요.</p>
+  <p className="mt-2 text-xs text-muted">판매중은 기존 상품 검수와 현재 저장정보가 일치하고 도매처 품절 등 보류 사유가 없는 숨김 상품만 전환하고, 숨김은 현재 판매중인 상품만 전환합니다. 상태 변경은 확인 버튼을 누른 후에만 진행합니다. 완료될 때까지 이 화면을 유지해주세요.</p>
   {preview&&<div className="mt-3 border-t pt-3">
    <p className="font-semibold">검수 결과 ({preview.target==="ACTIVE"?"판매중":"숨김"}): 선택 {preview.selected}개 · 적용 가능 {preview.eligible.length}개 · 제외 {preview.excluded.length}개</p>
    <details className="mt-2"><summary>적용 가능 상품 {preview.eligible.length}개 확인</summary>
