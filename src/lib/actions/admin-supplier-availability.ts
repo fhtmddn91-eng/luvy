@@ -5,8 +5,8 @@ import { db } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
 import { pilotSupplierLink, SUPPLIER_LINK_PILOT_MARKER } from "@/lib/supplierLinkPilot";
 import {
-  type SupplierAvailabilityState, type SupplierAvailabilityReceipt,
-  supplierAvailabilityKey, parseSupplierAvailability, validProductId, validSupplierNo, validCheckedAt, validAvailabilityState,
+  type SupplierAvailabilityState,
+  supplierAvailabilityKey, parseSupplierAvailability, nextSupplierAvailabilityReceipt, validProductId, validSupplierNo, validCheckedAt, validAvailabilityState,
 } from "@/lib/adminSupplierAvailability";
 import { revalidatePath } from "next/cache";
 import type { Prisma } from "@prisma/client";
@@ -62,8 +62,10 @@ async function read(tx: Prisma.TransactionClient, inputs: Input[], state: Suppli
     const p = byId.get(r.id);
     const raw = byKey.get(supplierAvailabilityKey(r.id));
     const before = parseSupplierAvailability(raw);
-    const next: SupplierAvailabilityReceipt = { v: 1, productId: r.id, supplierNo: r.sourceNo, checkedAt, state };
-    let result = state === "SOLD_OUT" ? "품절 확인 기록 저장" : "품절 표시 해제 기록 저장";
+    const next = nextSupplierAvailabilityReceipt({ productId: r.id, supplierNo: r.sourceNo, checkedAt }, state, before);
+    const restocked = next.v === 2 && next.restockedAt === checkedAt && before?.state === "SOLD_OUT";
+    let result = state === "SOLD_OUT" ? "품절 확인 기록 저장" :
+      restocked ? "재입고 확인 기록 저장" : "판매가능 확인 기록 저장";
     let eligible = true;
     if (!p) { result = "상품 없음"; eligible = false; }
     else if (pilotSupplierLink(p)?.productNo !== r.sourceNo || !owners.get(r.sourceNo)?.includes(p.id)) {
@@ -72,13 +74,15 @@ async function read(tx: Prisma.TransactionClient, inputs: Input[], state: Suppli
       result = "도매처 상품번호 중복 확인 필요"; eligible = false;
     } else if (raw !== undefined && (!before || before.productId !== r.id)) {
       result = "기존 확인 기록 검토 필요"; eligible = false;
+    } else if (before && before.supplierNo !== r.sourceNo) {
+      result = "기존 확인 기록의 원본번호 불일치"; eligible = false;
     } else if (before && before.checkedAt > checkedAt) {
       result = "기존 확인보다 오래된 기록"; eligible = false;
     } else if (before && before.checkedAt === checkedAt) {
       eligible = false;
       result = before.supplierNo === r.sourceNo && before.state === state ? "이미 동일" : "동일 확인시각 상충";
     }
-    return { ...r, name: p?.name ?? "", productStatus: p?.status ?? "", before, next, result, eligible };
+    return { ...r, name: p?.name ?? "", productStatus: p?.status ?? "", before, next, result, eligible, restocked: eligible && restocked };
   });
   const token = createHash("sha256").update(JSON.stringify({
     rule: ACTION, state, checkedAt, inputs, products, settings, rows, ownerProof: inputs.map(i => owners.get(i.sourceNo) ?? []),
@@ -116,7 +120,7 @@ export async function applySupplierAvailability(inputs: Input[], state: Supplier
           data: planned.map(r => ({
             actorId: admin.id, actorName: (admin.companyName || admin.email).slice(0, 120), actorRole: admin.role,
             action: ACTION, target: "product", targetId: r.id,
-            summary: (r.name + (state === "SOLD_OUT" ? " 도매처 품절 확인 표시" : " 도매처 품절 확인 표시 해제")).slice(0, 300),
+            summary: (r.name + (state === "SOLD_OUT" ? " 도매처 품절 확인 표시" : r.restocked ? " 도매처 재입고 확인" : " 도매처 판매가능 확인")).slice(0, 300),
             meta: JSON.stringify({ before: r.before, after: r.next, previewHash: token }),
           })),
         });
@@ -127,7 +131,9 @@ export async function applySupplierAvailability(inputs: Input[], state: Supplier
       const settings = new Map(before.settings.map(s => [s.key, s.value]));
       for (const [key, value] of saved) settings.set(key, value);
       if (after.settings.length !== settings.size || after.settings.some(s => settings.get(s.key) !== s.value)) throw Error("VERIFY");
-      return { saved: planned.length, unchanged: before.unchanged, held: before.held };
+      // A repeat observation is not a new restock notification.
+      const restocked = planned.filter(r => r.restocked).map(r => ({ id: r.id, sourceNo: r.sourceNo, name: r.name, checkedAt }));
+      return { saved: planned.length, unchanged: before.unchanged, held: before.held, ...(restocked.length ? { restocked } : {}) };
     }, { isolationLevel: "Serializable", timeout: 60000 });
     if (result.saved) try { revalidatePath("/admin/products"); } catch {}
     return result;

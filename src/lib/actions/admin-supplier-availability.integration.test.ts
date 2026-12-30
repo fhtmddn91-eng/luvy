@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   formatSupplierCheckedAt, parseSupplierAvailability, supplierAvailabilityKey, supplierSoldOutReceipt,
+  supplierRestockReceipt, nextSupplierAvailabilityReceipt,
   type SupplierAvailabilityReceipt,
 } from "@/lib/adminSupplierAvailability";
 
@@ -59,6 +60,25 @@ describe("supplier receipt helper", () => {
     expect(supplierSoldOutReceipt({ ...p, description: "" }, value)).toBeNull();
     expect(supplierSoldOutReceipt(p, JSON.stringify(receipt(ids[1])))).toBeNull();
     expect(supplierSoldOutReceipt(p, JSON.stringify(receipt(ids[0], new Date(Date.now()+600_000).toISOString())))).toBeNull();
+  });
+  it("restock only follows exact prior sold-out, retained on later checks, future/inconsistent/legacy clear never masquerades", () => {
+    const p = product(ids[0], "QA0");
+    const before = receipt(ids[0], OLD);
+    const next = nextSupplierAvailabilityReceipt({productId:p.id,supplierNo:ids[0].sourceNo,checkedAt:DATE},"CLEAR",before);
+    expect(next).toEqual({v:2,productId:p.id,supplierNo:ids[0].sourceNo,checkedAt:DATE,state:"CLEAR",priorSoldOutAt:OLD,restockedAt:DATE});
+    expect(supplierRestockReceipt(p,JSON.stringify(next))).toEqual(next);
+    expect(supplierSoldOutReceipt(p,JSON.stringify(next))).toBeNull();
+    const later = nextSupplierAvailabilityReceipt({productId:p.id,supplierNo:ids[0].sourceNo,checkedAt:NEW},"CLEAR",next);
+    expect(later).toEqual({...next,checkedAt:NEW});
+    expect(nextSupplierAvailabilityReceipt({productId:p.id,supplierNo:ids[0].sourceNo,checkedAt:NEW},"SOLD_OUT",later).v).toBe(1);
+    const normal = nextSupplierAvailabilityReceipt({productId:p.id,supplierNo:ids[0].sourceNo,checkedAt:DATE},"CLEAR",null);
+    expect(normal.v).toBe(1);expect(supplierRestockReceipt(p,JSON.stringify(normal))).toBeNull();
+    const wrong = nextSupplierAvailabilityReceipt({productId:p.id,supplierNo:ids[0].sourceNo,checkedAt:DATE},"CLEAR",receipt(ids[1],OLD));
+    expect(wrong.v).toBe(1);
+    expect(supplierRestockReceipt(p,JSON.stringify({...next,supplierNo:"1"}))).toBeNull();
+    expect(supplierRestockReceipt(p,JSON.stringify({...next,restockedAt:OLD}))).toBeNull();
+    expect(supplierRestockReceipt(p,JSON.stringify({...next,checkedAt:new Date(Date.now()+600000).toISOString()}))).toBeNull();
+    expect(parseSupplierAvailability(JSON.stringify({...next,extra:true}))).toBeNull();
   });
   it("past supplier check is preserved and shown in explicit KST time", () => {
     expect(formatSupplierCheckedAt(DATE)).toBe("2026-12-27 18:29 KST");
@@ -168,15 +188,34 @@ describe.skipIf(!config.ok)("actual isolated PostgreSQL supplier availability re
 
   it("later verified clear removes badge, stores monotonic tombstone and blocks older/same-time contradictory re-mark", async () => {
     const products = await snapshotProducts(), p = await preview([ids[0]], "CLEAR", NEW);
-    expect(await applySupplierAvailability([ids[0]], "CLEAR", NEW, p.token)).toEqual({ saved: 1, unchanged: 0, held: 0 });
+    expect(p.rows[0].restocked).toBe(true);
+    expect(await applySupplierAvailability([ids[0]], "CLEAR", NEW, p.token)).toMatchObject({ saved: 1, unchanged: 0, held: 0, restocked:[{id:ids[0].id,sourceNo:ids[0].sourceNo,checkedAt:NEW}] });
     const key = supplierAvailabilityKey(ids[0].id);
     const stored = await db.setting.findUniqueOrThrow({ where: { key } });
-    expect(parseSupplierAvailability(stored.value)).toEqual(receipt(ids[0], NEW, "CLEAR"));
+    expect(parseSupplierAvailability(stored.value)).toEqual({...receipt(ids[0], NEW, "CLEAR"),v:2,priorSoldOutAt:DATE,restockedAt:NEW});
     const p0 = (await db.product.findUniqueOrThrow({ where: { id: ids[0].id } }));
     expect(supplierSoldOutReceipt(p0, stored.value)).toBeNull();
+    expect(supplierRestockReceipt(p0,stored.value)?.restockedAt).toBe(NEW);
     expect((await preview([ids[0]], "SOLD_OUT", DATE)).rows[0].result).toBe("기존 확인보다 오래된 기록");
     expect((await preview([ids[0]], "SOLD_OUT", NEW)).rows[0].result).toBe("동일 확인시각 상충");
     expect(await snapshotProducts()).toEqual(products);
     expect(await logs()).toHaveLength(3);
+  });
+  it("later clear check retains original event and does not notify twice; restock after next confirmed sold-out emits a new event only", async () => {
+    const products=await snapshotProducts(), key=supplierAvailabilityKey(ids[0].id);
+    const later="2026-12-27T09:31:00.000Z";
+    const sold="2026-12-27T09:32:00.000Z";
+    const again="2026-12-27T09:33:00.000Z";
+    let p=await preview([ids[0]],"CLEAR",later);
+    expect(p.rows[0].restocked).toBe(false);
+    expect(await applySupplierAvailability([ids[0]],"CLEAR",later,p.token)).toEqual({saved:1,unchanged:0,held:0});
+    expect(parseSupplierAvailability((await db.setting.findUniqueOrThrow({where:{key}})).value)).toMatchObject({v:2,restockedAt:NEW,checkedAt:later});
+    p=await preview([ids[0]],"SOLD_OUT",sold);
+    expect(await applySupplierAvailability([ids[0]],"SOLD_OUT",sold,p.token)).toEqual({saved:1,unchanged:0,held:0});
+    expect(parseSupplierAvailability((await db.setting.findUniqueOrThrow({where:{key}})).value)).toMatchObject({v:1,state:"SOLD_OUT"});
+    p=await preview([ids[0]],"CLEAR",again);
+    expect(await applySupplierAvailability([ids[0]],"CLEAR",again,p.token)).toMatchObject({saved:1,restocked:[{id:ids[0].id,checkedAt:again}]});
+    expect(parseSupplierAvailability((await db.setting.findUniqueOrThrow({where:{key}})).value)).toMatchObject({v:2,priorSoldOutAt:sold,restockedAt:again});
+    expect(await snapshotProducts()).toEqual(products);
   });
 });

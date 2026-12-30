@@ -22,7 +22,7 @@ import {supplierAvailabilityKey} from "@/lib/adminSupplierAvailability";
 import {SUPPLIER_LINK_PILOT_MARKER as MARKER} from "@/lib/supplierLinkPilot";
 import {publicDescription} from "@/lib/productDescription";
 import {previewHiddenCatalog} from "./admin-hidden-catalog-rules";
-import {previewSupplierAvailability} from "./admin-supplier-availability";
+import {previewSupplierAvailability,applySupplierAvailability} from "./admin-supplier-availability";
 import {previewVerifiedGeneralPacking} from "./admin-verified-general-packing";
 import {ADMIN_CATALOG_MAX_ROWS} from "@/lib/catalogCapacity";
 
@@ -99,7 +99,14 @@ describe.skipIf(!config.ok)("actual isolated supplier publication",()=>{
   expect(await saveLovemallVerification(id(6),{},form(6,"GENERAL_ONLY"))).toHaveProperty("saved");const before=await row(6);
   const key=supplierAvailabilityKey(id(6));const r={v:1,productId:id(6),supplierNo:no(6),checkedAt:"2026-12-28T02:00:00.000Z",state:"SOLD_OUT"};
   await db.setting.create({data:{key,value:JSON.stringify(r)}});await setProductStatus(id(6),"ACTIVE");expect(await row(6)).toEqual(before);expect((await check(6)).reasons.join(" ")).toContain("품절");
-  await db.setting.update({where:{key},data:{value:JSON.stringify({...r,checkedAt:"2026-12-28T03:00:00.000Z",state:"CLEAR"})}});await setProductStatus(id(6),"ACTIVE");expect((await row(6)).status).toBe("ACTIVE");
+  const input=[{id:id(6),sourceNo:no(6)}];
+  const time="2026-12-28T03:00:00.000Z";
+  const preview=await previewSupplierAvailability(input,"CLEAR",time);
+  if(!preview.rows)throw Error(preview.error);
+  expect(await applySupplierAvailability(input,"CLEAR",time,preview.token)).toMatchObject({saved:1,restocked:[{id:id(6)}]});
+  expect(await row(6)).toEqual(before); // dynamic check cannot auto-activate
+  expect((await check(6)).ready).toBe(true); // old original receipt still valid
+  await setProductStatus(id(6),"ACTIVE");expect((await row(6)).status).toBe("ACTIVE");
   const existing=await row(7);await setProductStatus(id(7),"ACTIVE");expect(await row(7)).toEqual(existing);
  });
  it("legacy background sell reservation cannot activate, explicit blocked request clears reservation",async()=>{
