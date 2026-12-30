@@ -1,3 +1,4 @@
+import { BulkPublishSelection, BulkPublishPageCheckbox, BulkPublishRowCheckbox } from "@/components/admin/BulkPublishSelection";
 import Link from "next/link";
 import { db } from "@/lib/db";
 import { requireAdmin } from "@/lib/auth";
@@ -141,6 +142,7 @@ export default async function AdminProductsPage({
  </div>
  </form>
 
+ <BulkPublishSelection key={JSON.stringify([query,status,rawPage,rawPer])} pageIds={products.map(p=>p.id)} q={query} status={status} total={totalCount}>
  <div className="rise rise-2">
  <Panel flush>
  {products.length === 0 ? (
@@ -151,6 +153,7 @@ export default async function AdminProductsPage({
  <TableWrap minWidth={940}>
  <thead>
  <tr className="border-b border-hairline-soft">
+ <Th><BulkPublishPageCheckbox /></Th>
  <Th>상품</Th>
  <Th>브랜드</Th>
  <Th>카테고리</Th>
@@ -172,6 +175,7 @@ export default async function AdminProductsPage({
  key={p.id}
  className="border-b border-hairline-soft last:border-0 transition-colors hover:bg-canvas"
  >
+ <td className="px-3 py-3"><BulkPublishRowCheckbox id={p.id} name={p.name} /></td>
  <td className="px-5 py-3 sm:px-6">
  <Link
  href={editHref(p.id)}
@@ -292,6 +296,7 @@ export default async function AdminProductsPage({
  )}
  </Panel>
  </div>
+ </BulkPublishSelection>
 
  {/* 페이지 이동 — 검색어 및 상태를 유지한다 */}
  {(pg.pages > 1 || totalCount > PER_PAGE_CHOICES[0]) && (
