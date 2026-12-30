@@ -91,9 +91,10 @@ export default async function AdminProductsPage({
  title="상품 관리"
  description={`전체 ${counts.ALL}개 · 판매중 ${counts.ACTIVE}개 · 전체 숨김 ${counts.HIDDEN}개 · 보류상품 ${counts.HOLD}개 · 최근 검수완료 숨김 ${counts.VERIFIED_HIDDEN}개${pg.pages > 1 ? ` · ${pg.page}/${pg.pages}페이지` : ""}`}
  action={
+ <div className="flex gap-2"><Link href="/admin/products/same-name-review" className="border border-hairline bg-white px-4 py-2 text-sm font-semibold">동일명 검토</Link>
  <Link href="/admin/products/new" className={btnPrimary}>
  + 상품 등록
- </Link>
+ </Link></div>
  }
  />
 
