@@ -7,7 +7,8 @@ export const PRODUCT_LIST_FILTERS = [
   // 기존 HIDDEN 주소는 전체 숨김 조회로 유지한다. 검수 분류는 별도의 읽기 전용 필터다.
   { value: "HIDDEN", label: "전체 숨김" },
   { value: "HOLD", label: "보류상품" },
-  { value: "VERIFIED_HIDDEN", label: "최근 검수완료 숨김" },
+  { value: "VERIFIED_HIDDEN", label: "검수완료 숨김" },
+  { value: "RESTOCKED", label: "재판매 가능" },
 ] as const;
 
 export type ProductListStatus = (typeof PRODUCT_LIST_FILTERS)[number]["value"];
@@ -22,7 +23,7 @@ export function parseProductListFilter(params: { q?: unknown; status?: unknown }
   };
 }
 
-export function productListWhere(q: string, status: ProductListStatus = "ALL", verifiedHiddenIds: string[] = []): Prisma.ProductWhereInput {
+export function productListWhere(q: string, status: ProductListStatus = "ALL", verifiedHiddenIds: string[] = [], restockedIds: string[] = []): Prisma.ProductWhereInput {
   const where: Prisma.ProductWhereInput = {};
   if (q) {
     where.OR = [
@@ -36,6 +37,10 @@ export function productListWhere(q: string, status: ProductListStatus = "ALL", v
   if (status === "HOLD" || status === "VERIFIED_HIDDEN") {
     where.status = "HIDDEN";
     where.id = status === "HOLD" ? { notIn: verifiedHiddenIds } : { in: verifiedHiddenIds };
+  }
+  if (status === "RESTOCKED") {
+    where.status = "HIDDEN";
+    where.id = { in: restockedIds };
   }
   return where;
 }

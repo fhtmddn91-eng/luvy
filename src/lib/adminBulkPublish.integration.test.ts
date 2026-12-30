@@ -39,23 +39,27 @@ describe.skipIf(!allowed)("actual isolated PostgreSQL bulk publish",()=>{
   await db.productOption.createMany({data:numbers.filter(n=>n%2===0).map(n=>({productId:id(n),...entry}))});
   await db.setting.createMany({data:numbers.filter(n=>n!==1219).flatMap(n=>[
    {key:lovemallVerificationKey(id(n)),value:JSON.stringify({v:1,productId:id(n),supplierNo:String(980000+n),checkedAt:n===1221?new Date(now-25*3600e3).toISOString():checked,actualName:name(n),rawSupply:supply,recommendedRetail:retail,optionPolicy:n%2===0?"GENERAL_ONLY":"NONE",nameReview:[]})},
-   {key:supplierAvailabilityKey(id(n)),value:JSON.stringify({v:1,productId:id(n),supplierNo:String(980000+n),checkedAt:checked,state:n===1220?"SOLD_OUT":"CLEAR"})}
+   {key:supplierAvailabilityKey(id(n)),value:JSON.stringify(n===1||n===1223?
+    {v:2,productId:id(n),supplierNo:String(980000+n),checkedAt:checked,state:"CLEAR",priorSoldOutAt:new Date(now-48*3600e3).toISOString(),restockedAt:new Date(now-3600e3).toISOString()}:
+    {v:1,productId:id(n),supplierNo:String(980000+n),checkedAt:checked,state:n===1220?"SOLD_OUT":"CLEAR"})}
   ])});
   // A same-name unrelated ACTIVE record and source-number alias hold candidates.
   await db.product.createMany({data:[{id:"qa-name-alias",name:name(1222),sku:"QAALIAS",brand:"manual",categorySlug:"qa-leaf",description:"manual",basePrice:100,status:"ACTIVE"},
   {id:"qa-source-alias",name:"QA source alias",sku:"QAALIAS2",brand:"manual",categorySlug:"qa-leaf",description:"[원본] "+source(1225),basePrice:100,status:"ACTIVE"}]});
  },30000);
  afterAll(async()=>await db?.$disconnect());
- it("preview 1228 exact matching including >1218 rows, 1218 eligible and 10 exclusions, read-only; filters/search/individual exact",async()=>{
+ it("preview 1228 exact matching including >1218 rows, 1219 eligible and 9 exclusions including valid older receipts, read-only; filters/search/individual exact",async()=>{
   const p=await preview(all());
-  expect(p.selected).toBe(1228);expect(p.eligible).toHaveLength(1218);expect(p.excluded).toHaveLength(10);expect(p.batches).toHaveLength(25);
+  expect(p.selected).toBe(1228);expect(p.eligible).toHaveLength(1219);expect(p.excluded).toHaveLength(9);expect(p.batches).toHaveLength(25);
   expect(p.excluded.find(x=>x.id===id(1220))?.reasons.join()).toContain("품절");
-  expect(p.excluded.find(x=>x.id===id(1221))?.reasons.join()).toContain("24시간");
+  expect(p.eligible.map(x=>x.id)).toContain(id(1221));
   expect(p.excluded.find(x=>x.id===id(1222))?.reasons.join()).toContain("동일 상품명");
   expect(p.excluded.find(x=>x.id===id(1223))?.reasons.join()).toContain("카테고리");
   expect(p.excluded.find(x=>x.id===id(1224))?.reasons.join()).toContain("도매가");
   expect(p.excluded.find(x=>x.id===id(1225))?.reasons.join()).toContain("원본번호 중복");
-  expect((await preview(all("VERIFIED_HIDDEN"))).selected).toBe(1218);
+  expect((await preview(all("VERIFIED_HIDDEN"))).selected).toBe(1219);
+  expect((await preview(all("RESTOCKED"))).eligible.map(x=>x.id)).toEqual([id(1)]);
+  expect((await preview(all("RESTOCKED","QA1223"))).selected).toBe(0);
   expect((await preview(all("HOLD"))).eligible).toHaveLength(0);
   expect((await preview(all("ALL","QA1225"))).eligible).toHaveLength(0);
   expect((await preview(selected([id(1),id(1220)]))).eligible.map(x=>x.id)).toEqual([id(1)]);
