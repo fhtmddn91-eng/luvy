@@ -3,6 +3,7 @@ import { assertCompleteCatalog, ADMIN_CATALOG_MAX_ROWS } from "@/lib/catalogCapa
 import { exactLovemallLink, designateLovemall, lovemallSourceClaims } from "@/lib/lovemallPublishGuard";
 import { validCheckedAt, validSupplierNo } from "@/lib/adminSupplierAvailability";
 import { calculateLovemallPricing, isRestrictedLovemallExceptionName, type LovemallPricing } from "@/lib/lovemallPricing";
+import { calculateLovemallSizes, type SizeProof, type LovemallSizePricing } from "@/lib/lovemallSizePricing";
 import { sourceById } from "./sources";
 
 export const MAX_VERIFIED_IMPORT_BATCH = 20;
@@ -26,12 +27,12 @@ const allowedImage = (v:unknown) => {
 const validImages = (v:unknown):v is string[] => Array.isArray(v) && v.length > 0 && v.length <= 40 && new Set(v).size === v.length && v.every(allowedImage);
 export type VerifiedLovemallInput = {
   sourceNo:string; sourceUrl:string; name:string; rawSupply:number; recommendedRetail:number;
-  sourceCategory:string; categorySlug:string; optionPolicy:"NONE"|"GENERAL_ONLY";
+  sourceCategory:string; categorySlug:string;
   checkedAt:string; available:true; rightsConfirmed:true; mainImages:string[]; detailImages:string[];
-};
+} & ({optionPolicy:"NONE"|"GENERAL_ONLY"} | {optionPolicy:"SIZE";sizeProof:SizeProof});
 export type BatchCatalogRow = {id:string;name:string;sku:string|null;sourceId:string|null;sourceUrl:string;description:string};
 export type BatchCategory = {slug:string;parentSlug:string|null;active:boolean};
-type Entry = {sourceNo:string;reasons:string[]} & ({ready:false}|{ready:true;input:VerifiedLovemallInput;sku:string;wholesale:number;paidCost:number;net:number;margin:number;pricePolicy:LovemallPricing["policy"];targetWholesale:number;retailEqual:boolean});
+type Entry = {sourceNo:string;reasons:string[]} & ({ready:false}|{ready:true;input:VerifiedLovemallInput;sku:string;wholesale:number;paidCost:number;net:number;margin:number;pricePolicy:LovemallPricing["policy"];targetWholesale:number;retailEqual:boolean;sizePricing:LovemallSizePricing|null});
 const requestedKeys = ["sourceNo","sourceUrl","name","rawSupply","recommendedRetail","sourceCategory","categorySlug","optionPolicy","checkedAt","available","rightsConfirmed","mainImages","detailImages"].sort();
 
 /**
@@ -65,7 +66,7 @@ export function planVerifiedLovemallBatch(input:unknown, rows:BatchCatalogRow[],
     const sourceNo=typeof r?.sourceNo==="string"?r.sourceNo:"";
     const reasons:string[]=[];
     const blocked=():Entry=>({sourceNo,ready:false,reasons});
-    if(!r||typeof r!=="object"||Array.isArray(r)||JSON.stringify(Object.keys(r).sort())!==JSON.stringify(requestedKeys)){reasons.push("입력 형식/허용 필드 오류");return blocked();}
+    if(!r||typeof r!=="object"||Array.isArray(r)||JSON.stringify(Object.keys(r).sort())!==JSON.stringify(r.optionPolicy==="SIZE"?[...requestedKeys,"sizeProof"].sort():requestedKeys)){reasons.push("입력 형식/허용 필드 오류");return blocked();}
     if(!validSupplierNo(sourceNo)||typeof r.sourceUrl!=="string"||r.sourceUrl.length>2048||
       exactLovemallLink({sourceUrl:r.sourceUrl,sourceId:"lovemall:"+sourceNo,description:designateLovemall("")})?.productNo!==sourceNo)reasons.push("원본 주소/번호 불일치");
     if(sourceClaims.has(sourceNo)||(sourceCounts.get(sourceNo)??0)>1)reasons.push("기존/배치 원본번호 중복");
@@ -78,16 +79,18 @@ export function planVerifiedLovemallBatch(input:unknown, rows:BatchCatalogRow[],
     if(!cat?.active||!cat.parentSlug||categoryMap.get(cat.parentSlug)?.active!==true||cats.some(c=>c.active&&c.parentSlug===cat.slug))reasons.push("활성 세부 카테고리 확인 필요");
     if(r.available!==true||r.rightsConfirmed!==true)reasons.push("공급가능/이미지 권리 확인 필요");
     if(!validCheckedAt(r.checkedAt)||Date.parse(r.checkedAt)>now+60_000||Date.parse(r.checkedAt)<now-day)reasons.push("원본 검수시각 재확인 필요");
-    if(r.optionPolicy!=="NONE"&&r.optionPolicy!=="GENERAL_ONLY")reasons.push("일반포장 또는 실제 무옵션 확인 필요");
+    if(r.optionPolicy!=="NONE"&&r.optionPolicy!=="GENERAL_ONLY"&&r.optionPolicy!=="SIZE")reasons.push("일반포장·실제 무옵션 또는 단일 사이즈 확인 필요");
     if(!validImages(r.mainImages)||!validImages(r.detailImages))reasons.push("대표/상세 이미지 URL 확인 필요");
-    const paid=money(r.rawSupply)?Math.ceil(r.rawSupply*11/10):0;
-    const price=paid&&money(r.recommendedRetail)?calculateLovemallPricing(paid,r.recommendedRetail):null;
+    const sizePricing=r.optionPolicy==="SIZE"&&money(r.rawSupply)&&money(r.recommendedRetail)?calculateLovemallSizes(r.rawSupply,r.recommendedRetail,r.sizeProof):null;
+    if(r.optionPolicy==="SIZE"&&!sizePricing)reasons.push("사이즈·구성·추가금·실제 선택 공급가·공급가능 또는 옵션별 양의 순이익 확인 필요");
+    const paid=sizePricing?.representative.paidCost??(money(r.rawSupply)?Math.ceil(r.rawSupply*11/10):0);
+    const price=r.optionPolicy==="SIZE"?(sizePricing?.representative.price??null):paid&&money(r.recommendedRetail)?calculateLovemallPricing(paid,r.recommendedRetail):null;
     if(!price)reasons.push("원본 가격 또는 권장가 이내 양의 순이익 확인 필요");
     if(rows.length+planned>=ADMIN_CATALOG_MAX_ROWS)reasons.push("카탈로그 한도 초과");
     if(reasons.length)return blocked();
     let sku:string;
     do { if(++next>=999_999){reasons.push("품번 한도 확인 필요");return blocked();} sku="A"+next; } while(skuClaims.has(sku));
     skuClaims.add(sku);planned++;
-    return {sourceNo,ready:true,reasons,input:r,sku,wholesale:price!.sale,paidCost:paid,net:price!.net,margin:price!.margin,pricePolicy:price!.policy,targetWholesale:price!.targetSale,retailEqual:price!.retailEqual};
+    return {sourceNo,ready:true,reasons,input:r,sku,wholesale:price!.sale,paidCost:paid,net:price!.net,margin:price!.margin,pricePolicy:price!.policy,targetWholesale:price!.targetSale,retailEqual:price!.retailEqual,sizePricing};
   });
 }
