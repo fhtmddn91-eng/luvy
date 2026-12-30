@@ -7,6 +7,8 @@ import { saveLovemallVerification, type VerificationFormState } from "@/lib/acti
 type Review = {
   ready: boolean; reasons: string[]; supplierNo: string | null; actualName: string | null; rawSupply: number | null;
   recommendedRetail: number | null; expectedWholesale: number | null;
+  price: { sale: number; net: number; margin: number; policy: "TARGET_15" | "RETAIL_CAP"; targetSale: number; retailEqual: boolean } | null;
+  exceptionRecorded: boolean;
   record: { checkedAt: string; optionPolicy: "NONE" | "GENERAL_ONLY" } | null;
   nameMatches: { id: string; name: string; sku: string | null; status: string; supplierNo: string | null }[];
 };
@@ -21,6 +23,9 @@ export function LovemallVerificationPanel({ productId, review }: { productId: st
       <p className="mb-2">관리자 전용. 실제 도매처 상세 화면을 열어 상품번호·상품명·공급가·권장가·판매가능·옵션 추가금을 확인한 뒤 저장하세요. API 추정값은 검수 근거가 아닙니다. 고객 화면에 정보가 나오지 않으며 상품은 숨김 그대로입니다.</p>
       {review.reasons.length > 0 && <ul className="mb-3 list-disc pl-5 text-amber-800" role="status">{review.reasons.map(r => <li key={r}>{r}</li>)}</ul>}
       {review.expectedWholesale !== null && <p>VAT 포함 계산 도매가: {review.expectedWholesale.toLocaleString("ko-KR")}원</p>}
+      {review.price && <p>계산 순이익: {review.price.net.toLocaleString("ko-KR")}원 · 순마진 {(review.price.margin*100).toFixed(2)}%</p>}
+      {review.price?.policy === "RETAIL_CAP" && <p className="font-semibold text-amber-800">저마진 예외 {review.exceptionRecorded ? "기록 확인" : "기록 필요 (기존 상품 임의 적용 불가)"} · 15% 목표 도매가 {review.price.targetSale.toLocaleString("ko-KR")}원 · 원본 권장가 상한 적용</p>}
+      {review.price?.retailEqual && <p className="font-semibold text-amber-800">주의: 도매가 = 권장가 · 거래처 판매차익 0원</p>}
       {review.record && <p>이전 검수 기록: {review.record.checkedAt} · {review.record.optionPolicy === "NONE" ? "무옵션" : "일반포장 1개"}</p>}
       {review.nameMatches.length > 0 && <div className="mt-3 rounded border border-amber-300 p-3 text-xs">
         <p className="font-bold text-amber-800">동일 상품명 기존 {review.nameMatches.length}개 — 이름만으로 동일 상품이라고 단정하지 않습니다.</p>
