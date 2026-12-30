@@ -35,6 +35,8 @@ vi.mock("@/components/admin/HiddenCatalogBatch", () => ({ HiddenCatalogBatch: ()
 vi.mock("@/components/admin/VerifiedGeneralPackingBatch", () => ({ VerifiedGeneralPackingBatch: () => null }));
 vi.mock("@/components/admin/SupplierAvailabilityBatch", () => ({ SupplierAvailabilityBatch: () => null }));
 
+vi.mock("@/components/admin/BulkPublishSelection",()=>({BulkPublishSelection:({children}:{children:React.ReactNode})=>children,BulkPublishPageCheckbox:()=>null,BulkPublishRowCheckbox:()=>null}));
+
 import AdminProductsPage from "@/app/admin/products/page";
 
 describe("관리자 상품 상태 필터", () => {
