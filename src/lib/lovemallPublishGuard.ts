@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { hasSupplierLinkPilot, pilotSupplierLink, SUPPLIER_LINK_PILOT_MARKER } from "@/lib/supplierLinkPilot";
 import { parseSupplierAvailability, supplierAvailabilityKey, validCheckedAt, validSupplierNo } from "@/lib/adminSupplierAvailability";
 import { detailProductName } from "@/lib/productNameCorrection";
-import { suggestedWholesale } from "@/lib/hiddenCatalogRules";
+import { calculateLovemallPricing, isRestrictedLovemallExceptionName } from "@/lib/lovemallPricing";
 
 export const LOVEMALL_VERIFICATION_ACTION = "PRODUCT_LOVEMALL_VERIFICATION";
 import { ADMIN_CATALOG_MAX_ROWS as MAX_CATALOG, assertCompleteCatalog } from "@/lib/catalogCapacity";
@@ -55,15 +55,18 @@ export async function findLovemallSourceConflict(tx: Prisma.TransactionClient, n
 }
 
 type OptionPolicy = "NONE" | "GENERAL_ONLY";
-export type LovemallVerification = {
-  v: 1; productId: string; supplierNo: string; checkedAt: string; actualName: string;
+type VerificationFields = {
+  productId: string; supplierNo: string; checkedAt: string; actualName: string;
   rawSupply: number; recommendedRetail: number; optionPolicy: OptionPolicy;
   nameReview: string[]; // exact set of same-name candidates verified distinct by operator; never treated as source identity.
 };
+export type LovemallVerification =
+  | (VerificationFields & { v: 1 })
+  | (VerificationFields & { v: 2; pricePolicy: "RETAIL_CAP"; wholesale: number; net: number; margin: number });
 const validPrice = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n <= 100_000_000;
 export function validLovemallVerification(v: unknown): v is LovemallVerification {
   const r = v as LovemallVerification | null;
-  return !!r && r.v === 1 && Object.keys(r).length === 9 && typeof r.productId === "string" &&
+  const valid = !!r && typeof r.productId === "string" &&
     /^[A-Za-z0-9_-]{1,200}$/.test(r.productId) && validSupplierNo(r.supplierNo) && validCheckedAt(r.checkedAt) &&
     Date.parse(r.checkedAt) <= Date.now()+60_000 && typeof r.actualName === "string" && r.actualName.trim() === r.actualName &&
     r.actualName.length > 0 && r.actualName.length <= 300 && validPrice(r.rawSupply) && validPrice(r.recommendedRetail) &&
@@ -71,6 +74,11 @@ export function validLovemallVerification(v: unknown): v is LovemallVerification
     Array.isArray(r.nameReview) && r.nameReview.length <= MAX_CATALOG &&
     r.nameReview.every(id => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id)) &&
     JSON.stringify(r.nameReview) === JSON.stringify([...new Set(r.nameReview)].sort());
+  if (!valid || !r) return false;
+  if (r.v === 1) return Object.keys(r).length === 9;
+  if (r.v !== 2 || Object.keys(r).length !== 13 || r.pricePolicy !== "RETAIL_CAP" || isRestrictedLovemallExceptionName(r.actualName)) return false;
+  const price = calculateLovemallPricing(Math.ceil(r.rawSupply * 11 / 10), r.recommendedRetail);
+  return !!price && price.policy === "RETAIL_CAP" && price.sale === r.wholesale && price.net === r.net && price.margin === r.margin;
 }
 export function parseLovemallVerification(raw: string | undefined | null): LovemallVerification | null {
   if (!raw) return null;
@@ -97,7 +105,12 @@ export function evaluateLovemallPublication(
   const actualName = detailProductName(p.description);
   const rawSupply = link?.listedSupply ?? null;
   const recommendedRetail = uniqueRetail(p.description);
-  const expectedWholesale = link?.estimatedPaid ? suggestedWholesale(link.estimatedPaid)?.sale ?? null : null;
+  const price = link?.estimatedPaid && recommendedRetail ? calculateLovemallPricing(link.estimatedPaid, recommendedRetail) : null;
+  const expectedWholesale = price?.sale ?? null;
+  const capRecorded = price?.policy === "RETAIL_CAP" && record?.v === 2 && validLovemallVerification(record) &&
+    record.productId === p.id && record.supplierNo === supplierNo && record.actualName === actualName &&
+    record.rawSupply === rawSupply && record.recommendedRetail === recommendedRetail &&
+    record.wholesale === price.sale && record.net === price.net && record.margin === price.margin;
 
   // Names alone are not identity. Show candidate records and require the operator to recheck
   // their original supplier numbers; a newly added same-name candidate invalidates that acknowledgement.
@@ -115,6 +128,13 @@ export function evaluateLovemallPublication(
       p.basePrice !== recommendedRetail || p.priceTiers.length !== 1 ||
       p.priceTiers[0]?.minQty !== 1 || p.priceTiers[0]?.unitPrice !== expectedWholesale)
     reasons.push("원본 공급가·권장가 및 VAT 포함 도매가 계산 검수 필요");
+
+  // A reduced-margin exception is granted only by the new verified hidden importer,
+  // never from a legacy v1/absent receipt, ad-hoc manual price, or time expiry.
+  if (price?.policy === "RETAIL_CAP" && !capRecorded)
+    reasons.push("신규 숨김 등록의 권장가 상한 저마진 예외 검수 기록 필요");
+  if (record?.v === 2 && (!capRecorded || isRestrictedLovemallExceptionName(p.name)))
+    reasons.push("권장가 상한 예외 기록·제한 브랜드 확인 필요");
 
   const stock = parseSupplierAvailability(availabilityRaw);
   if (availabilityRaw && (!stock || stock.productId !== p.id || stock.supplierNo !== supplierNo ||
@@ -134,7 +154,7 @@ export function evaluateLovemallPublication(
   if (record && JSON.stringify(record.nameReview) !== JSON.stringify(sameNameIds))
     reasons.push("동일 상품명 후보의 실제 원본번호 대조 확인 필요");
   // Own stock 0 is not supplier sold-out, and lack of options is not evidence of a verified optionless source.
-  return { ready: reasons.length === 0, reasons, supplierNo, actualName, rawSupply, recommendedRetail, expectedWholesale, record, nameMatches };
+  return { ready: reasons.length === 0, reasons, supplierNo, actualName, rawSupply, recommendedRetail, expectedWholesale, price, exceptionRecorded: !!capRecorded, record, nameMatches };
 }
 
 const productQuery = {
