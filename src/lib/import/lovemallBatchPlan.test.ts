@@ -20,7 +20,15 @@ describe("verified Lovemall batch plan — read only",()=>{
  it("blocks special and unexpected categories, inactive and nonleaf destination",()=>{for(const patch of [{sourceCategory:"특별공급"},{sourceCategory:""},{sourceUrl:"https://0625.co.kr/product/qa/2000/category/73/display/1/"},{categorySlug:"costume"},{categorySlug:"off"}])expect(plan([{...item(),...patch}])[0].ready).toBe(false)});
  it("blocks unavailable, unconfirmed rights, non-general options and old/future receipts",()=>{for(const patch of [{available:false},{rightsConfirmed:false},{optionPolicy:"COLOR"},{checkedAt:new Date(now-86400001).toISOString()},{checkedAt:new Date(now+61000).toISOString()}])expect(plan([{...item(),...patch}])[0].ready).toBe(false)});
  it("blocks missing and non-whitelisted, credentialed, non-HTTPS images",()=>{for(const patch of [{detailImages:[]},{mainImages:["https://evil.com/x"]},{mainImages:["http://ecimg.cafe24img.com/a"]},{detailImages:["https://x@y.cafe24img.com/a"]}])expect(plan([{...item(),...patch}])[0].ready).toBe(false)});
- it("blocks recommended below target, malformed amount, and extra status field",()=>{for(const patch of [{recommendedRetail:1000},{rawSupply:-1},{status:"ACTIVE"}])expect(plan([{...item(),...patch}])[0].ready).toBe(false)});
+ it("only caps new verified imports with positive net, exact original retail, and no hidden override input",()=>{
+   const input={...item(),rawSupply:800,recommendedRetail:1000};
+   expect(plan([input])[0]).toMatchObject({ready:true,paidCost:880,wholesale:1000,pricePolicy:"RETAIL_CAP",margin:.068,net:68,retailEqual:true,targetWholesale:1200,input});
+   expect(plan([{...input,recommendedRetail:1049}])[0]).toMatchObject({ready:true,wholesale:1000,retailEqual:false});
+   for(const patch of [{rawSupply:876},{recommendedRetail:900},{recommendedRetail:99},{rawSupply:-1},{status:"ACTIVE"},{wholesale:50},{pricePolicy:"RETAIL_CAP"},{rightsConfirmed:false},{available:false},{categorySlug:"off"},{optionPolicy:"COLOR"},{name:"TENGA QA"},{name:"텐가 QA"}])
+      expect(plan([{...input,...patch}])[0].ready).toBe(false);
+   expect(plan([input],[row(null,"lovemall:2000")])[0].ready).toBe(false);
+   expect(plan([{...input,sourceUrl:"https://0625.co.kr/product/detail.html?product_no=9999"}])[0].ready).toBe(false);
+ });
  it("rejects oversized or empty batch and complete-catalog overflow",()=>{expect(()=>plan([])).toThrow();expect(()=>plan(Array(21).fill(item()))).toThrow();expect(()=>plan([item()],Array(5001).fill(row()))).toThrow()});
  it("permits actual no-option item and computes over 3000",()=>{const rows=Array.from({length:3000},(_,i)=>({...row("A"+(i+1)),id:"p"+i}));expect(plan([{...item(),optionPolicy:"NONE"}],rows)[0]).toMatchObject({ready:true,sku:"A3001"})});
  it("holds next row at bounded capacity rather than truncating identities",()=>{const rows=Array.from({length:4999},(_,i)=>({...row("A"+(i+1)),id:"p"+i}));const p=plan([item(),item("2001","새 상품")],rows);expect(p[0].ready).toBe(true);expect(p[1]).toMatchObject({ready:false,reasons:["카탈로그 한도 초과"]})});
