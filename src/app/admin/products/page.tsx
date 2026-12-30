@@ -13,7 +13,7 @@ import { ProductNameBatch } from "@/components/admin/ProductNameBatch";
 import { HiddenCatalogBatch } from "@/components/admin/HiddenCatalogBatch";
 import { VerifiedGeneralPackingBatch } from "@/components/admin/VerifiedGeneralPackingBatch";
 import { SupplierAvailabilityBatch } from "@/components/admin/SupplierAvailabilityBatch";
-import { supplierAvailabilityKey, supplierSoldOutReceipt, formatSupplierCheckedAt } from "@/lib/adminSupplierAvailability";
+import { supplierAvailabilityKey, supplierCurrentAvailabilityReceipt, supplierSoldOutReceipt, supplierRestockReceipt, formatSupplierCheckedAt } from "@/lib/adminSupplierAvailability";
 import availabilityStyles from "./supplierAvailability.module.css";
 import { ProductThumb } from "@/components/product/ProductThumb";
 import { stockLabel, stockState } from "@/lib/stock";
@@ -50,11 +50,11 @@ export default async function AdminProductsPage({
      tx.product.count({ where: productListWhere(query, "HIDDEN") }),
    ]);
    const counts = { ALL: allCount, ACTIVE: liveCount, HIDDEN: hiddenCount,
-     HOLD: hiddenCount - hidden.verifiedIds.length, VERIFIED_HIDDEN: hidden.verifiedIds.length };
+     HOLD: hiddenCount - hidden.verifiedIds.length, VERIFIED_HIDDEN: hidden.verifiedIds.length, RESTOCKED: hidden.restockedIds.length };
    const totalCount = counts[status];
    const pg = paginate(totalCount, Number(rawPage ?? "1"), Number(rawPer ?? "0"));
    const products = await tx.product.findMany({
-     where: productListWhere(query, status, hidden.verifiedIds),
+     where: productListWhere(query, status, hidden.verifiedIds, hidden.restockedIds),
      include: { priceTiers: true },
      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
      skip: pg.skip, take: pg.take,
@@ -89,7 +89,7 @@ export default async function AdminProductsPage({
  <PageHeader
  eyebrow="Catalog"
  title="상품 관리"
- description={`전체 ${counts.ALL}개 · 판매중 ${counts.ACTIVE}개 · 전체 숨김 ${counts.HIDDEN}개 · 보류상품 ${counts.HOLD}개 · 최근 검수완료 숨김 ${counts.VERIFIED_HIDDEN}개${pg.pages > 1 ? ` · ${pg.page}/${pg.pages}페이지` : ""}`}
+ description={`전체 ${counts.ALL}개 · 판매중 ${counts.ACTIVE}개 · 전체 숨김 ${counts.HIDDEN}개 · 보류상품 ${counts.HOLD}개 · 검수완료 숨김 ${counts.VERIFIED_HIDDEN}개 · 재판매 가능 ${counts.RESTOCKED}개${pg.pages > 1 ? ` · ${pg.page}/${pg.pages}페이지` : ""}`}
  action={
  <div className="flex gap-2"><Link href="/admin/products/same-name-review" className="border border-hairline bg-white px-4 py-2 text-sm font-semibold">동일명 검토</Link>
  <Link href="/admin/products/new" className={btnPrimary}>
@@ -120,7 +120,7 @@ export default async function AdminProductsPage({
  </Link>
  ))}
  </nav>
- <p className="mb-3 text-xs text-muted">최근 검수완료 숨김은 최근 24시간 내 도매처 확인 기록과 현재 저장정보가 일치하는 상품입니다. 실시간 재고 조회나 판매중 전환은 아닙니다. 나머지는 보류상품에서 확인하세요.</p>
+ <p className="mb-3 text-xs text-muted">검수완료 숨김은 기존 검수 기록과 현재 저장정보가 일치하는 상품입니다. 시간만 지나서는 보류되지 않습니다. 재판매 가능은 도매처 품절 후 재입고가 확인된 검수완료 숨김 상품입니다. 실시간 재고나 자동 판매 전환은 아닙니다.</p>
  {hidden.capacityBlocked && <p role="status" className="mb-3 text-xs text-amber-700">전체 중복 검수 범위를 초과했습니다. 숨김 상품은 재검수 대상으로 표시합니다.</p>}
 
  <form className="rise rise-1 mb-4" action="/admin/products">
@@ -148,7 +148,7 @@ export default async function AdminProductsPage({
  <Panel flush>
  {products.length === 0 ? (
  <EmptyState>
- {query ? `‘${query}’ 검색 결과가 없습니다.` : status === "HOLD" ? "보류상품이 없습니다." : status === "VERIFIED_HIDDEN" ? "최근 검수완료 숨김 상품이 없습니다." : status === "HIDDEN" ? "숨김 상품이 없습니다." : status === "ACTIVE" ? "판매중 상품이 없습니다." : "등록된 상품이 없습니다."}
+ {query ? `‘${query}’ 검색 결과가 없습니다.` : status === "HOLD" ? "보류상품이 없습니다." : status === "VERIFIED_HIDDEN" ? "검수완료 숨김 상품이 없습니다." : status === "RESTOCKED" ? "재판매 가능 상품이 없습니다." : status === "HIDDEN" ? "숨김 상품이 없습니다." : status === "ACTIVE" ? "판매중 상품이 없습니다." : "등록된 상품이 없습니다."}
  </EmptyState>
  ) : (
  <TableWrap minWidth={940}>
@@ -169,8 +169,13 @@ export default async function AdminProductsPage({
  const minTier = [...p.priceTiers].sort((a, b) => a.unitPrice - b.unitPrice)[0];
  const live = p.status === "ACTIVE";
  const review = hidden.reviews.get(p.id);
+ const currentAvailability = supplierCurrentAvailabilityReceipt(p, supplierByKey.get(supplierAvailabilityKey(p.id)));
  const soldOutReceipt = supplierSoldOutReceipt(p, supplierByKey.get(supplierAvailabilityKey(p.id)));
  const soldOutTitle = soldOutReceipt ? "도매처 품절 확인: " + formatSupplierCheckedAt(soldOutReceipt.checkedAt) : "";
+ const restockReceipt = supplierRestockReceipt(p, supplierByKey.get(supplierAvailabilityKey(p.id)));
+ const restockTitle = restockReceipt ? "도매처 재입고 확인: " + formatSupplierCheckedAt(restockReceipt.restockedAt) +
+   " · 최근 판매가능 확인: " + formatSupplierCheckedAt(restockReceipt.checkedAt) : "";
+ const restockReady = p.status === "HIDDEN" && review?.ready && hidden.restockedIds.includes(p.id);
  return (
  <tr
  key={p.id}
@@ -195,6 +200,7 @@ export default async function AdminProductsPage({
  <span className="flex min-w-0 items-baseline gap-1.5">
  <span className="line-clamp-2 min-w-0">{p.name}</span>
  {soldOutReceipt && <span className={availabilityStyles.soldOut} data-testid="supplier-sold-out-badge" title={soldOutTitle} aria-label={soldOutTitle}>(품절)</span>}
+ {restockReceipt && <span className="whitespace-nowrap text-[11px] font-semibold text-emerald-700" data-testid="supplier-restock-badge" title={restockTitle} aria-label={restockTitle}>{restockReady ? "(재판매 가능)" : "(도매처 재입고 확인)"}</span>}
  </span>
  {p.sku && (
  <span className="mt-0.5 block font-display text-[11px] tracking-[0.04em] text-muted">
@@ -242,7 +248,9 @@ export default async function AdminProductsPage({
  <StatusPill tone={live ? "bg-ink-deep text-white" : "bg-hairline-soft text-muted"}>
  {live ? "판매중" : review?.ready ? "검수완료 숨김" : p.publishRequestedAt ? "판매 보류" : p.status === "HIDDEN" ? "보류 · 숨김" : p.status}
  </StatusPill>
- {p.status === "HIDDEN" && review?.ready && review.checkedAt && <span className="mt-1 block text-[11px] text-muted">도매처 확인: {formatSupplierCheckedAt(review.checkedAt)}</span>}
+ {p.status === "HIDDEN" && review?.ready && review.checkedAt && <span className="mt-1 block text-[11px] text-muted">상품 검수: {formatSupplierCheckedAt(review.checkedAt)}</span>}
+ {restockReceipt && <span className="mt-1 block text-[11px] text-emerald-700">{restockTitle}</span>}
+ {currentAvailability?.state === "CLEAR" && !restockReceipt && <span className="mt-1 block text-[11px] text-muted">도매처 판매가능 확인: {formatSupplierCheckedAt(currentAvailability.checkedAt)}</span>}
  {p.status === "HIDDEN" && !review?.ready && <Link href={editHref(p.id)} className="mt-1 block max-w-[15rem] text-[11px] font-semibold text-amber-700">
    {review?.reasons.join(" · ") || "검수 기록 재확인 필요"}
  </Link>}
