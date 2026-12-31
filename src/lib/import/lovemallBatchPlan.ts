@@ -5,6 +5,7 @@ import { validCheckedAt, validSupplierNo } from "@/lib/adminSupplierAvailability
 import { calculateLovemallPricing, isRestrictedLovemallExceptionName, type LovemallPricing } from "@/lib/lovemallPricing";
 import { calculateLovemallSizes, type SizeProof, type LovemallSizePricing } from "@/lib/lovemallSizePricing";
 import { sourceById } from "./sources";
+import { MISC_ROOT, hasMiscSourceEvidence, makeLovemallCategoryGate } from "@/lib/lovemallCategory";
 
 export const MAX_VERIFIED_IMPORT_BATCH = 20;
 const STANDARD = new Map([["남성용품","77"],["여성용품","78"],["SM","79"],["러브젤","80"],["콘돔","81"],["코스튬","82"],["기타용품","83"]]);
@@ -59,7 +60,7 @@ export function planVerifiedLovemallBatch(input:unknown, rows:BatchCatalogRow[],
     if(r&&typeof r==="object"&&validSupplierNo(r.sourceNo))sourceCounts.set(r.sourceNo,(sourceCounts.get(r.sourceNo)??0)+1);
     if(r&&typeof r==="object"&&clean(r.name)){nameCounts.set(normal(r.name),(nameCounts.get(normal(r.name))??0)+1); const k=compactName(r.name);compactCounts.set(k,(compactCounts.get(k)??0)+1);}
   }
-  const categoryMap=new Map(cats.map(c=>[c.slug,c]));
+  const categoryGate=makeLovemallCategoryGate(cats);
   let planned=0;
   return input.map((value):Entry=>{
     const r=value as VerifiedLovemallInput;
@@ -75,8 +76,8 @@ export function planVerifiedLovemallBatch(input:unknown, rows:BatchCatalogRow[],
     else if(!compactName(r.name)||compactNames.has(compactName(r.name))||(compactCounts.get(compactName(r.name))??0)>1)reasons.push("유사 표기 상품명 원본 대조 필요");
     if(clean(r.name)&&isRestrictedLovemallExceptionName(r.name))reasons.push("러브몰 제한 브랜드 제외");
     if(!STANDARD.has(r.sourceCategory)||!matchesCategory(r.sourceUrl,r.sourceCategory))reasons.push("특별공급/원본 카테고리 제외");
-    const cat=categoryMap.get(r.categorySlug);
-    if(!cat?.active||!cat.parentSlug||categoryMap.get(cat.parentSlug)?.active!==true||cats.some(c=>c.active&&c.parentSlug===cat.slug))reasons.push("활성 세부 카테고리 확인 필요");
+    const allowMisc=r.categorySlug===MISC_ROOT&&hasMiscSourceEvidence(r.sourceCategory,r.sourceUrl,sourceNo);
+    if(!categoryGate(r.categorySlug,allowMisc))reasons.push(r.categorySlug===MISC_ROOT?"기타용품 대분류·원본 분류 확인 필요":"활성 세부 카테고리 확인 필요");
     if(r.available!==true||r.rightsConfirmed!==true)reasons.push("공급가능/이미지 권리 확인 필요");
     if(!validCheckedAt(r.checkedAt)||Date.parse(r.checkedAt)>now+60_000||Date.parse(r.checkedAt)<now-day)reasons.push("원본 검수시각 재확인 필요");
     if(r.optionPolicy!=="NONE"&&r.optionPolicy!=="GENERAL_ONLY"&&r.optionPolicy!=="SIZE")reasons.push("일반포장·실제 무옵션 또는 단일 사이즈 확인 필요");

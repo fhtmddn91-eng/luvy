@@ -33,3 +33,17 @@ describe("verified Lovemall batch plan — read only",()=>{
  it("permits actual no-option item and computes over 3000",()=>{const rows=Array.from({length:3000},(_,i)=>({...row("A"+(i+1)),id:"p"+i}));expect(plan([{...item(),optionPolicy:"NONE"}],rows)[0]).toMatchObject({ready:true,sku:"A3001"})});
  it("holds next row at bounded capacity rather than truncating identities",()=>{const rows=Array.from({length:4999},(_,i)=>({...row("A"+(i+1)),id:"p"+i}));const p=plan([item(),item("2001","새 상품")],rows);expect(p[0].ready).toBe(true);expect(p[1]).toMatchObject({ready:false,reasons:["카탈로그 한도 초과"]})});
 });
+
+describe("miscellaneous direct root only",()=>{
+ const misc={slug:"miscellaneous",active:true,parentSlug:null};
+ const src="https://0625.co.kr/product/qa/2000/category/83/display/1/";
+ const r={...item(),sourceCategory:"기타용품",sourceUrl:src,categorySlug:misc.slug,optionPolicy:"NONE"};
+ const pc=(patch:Record<string,unknown>={},c=[...cats,misc],rows:BatchCatalogRow[]=[])=>planVerifiedLovemallBatch([{...r,...patch}],rows,c,now,530)[0];
+ it("only exact misc proof registers and preserves original retail",()=>{expect(pc()).toMatchObject({ready:true,sku:"A531",input:{recommendedRetail:27900,categorySlug:"miscellaneous"}})});
+ it("no generic root bypass and all existing guards still run",()=>{
+  for(const p of [{sourceCategory:"SM"},{sourceUrl:item().sourceUrl},{sourceUrl:src.replace("/83/","/73/")},{categorySlug:"costume"},{rightsConfirmed:false},{available:false},{optionPolicy:"COLOR"},{mainImages:[]},{recommendedRetail:1},{name:"TENGA QA"}])expect(pc(p).ready).toBe(false);
+  expect(pc({},[...cats,misc,{slug:"sub",active:false,parentSlug:misc.slug}]).ready).toBe(false);
+  expect(pc({},[...cats,{...misc,active:false}]).ready).toBe(false);
+  expect(pc({},[...cats,misc],[row(null,"lovemall:2000")]).ready).toBe(false);
+ });
+});

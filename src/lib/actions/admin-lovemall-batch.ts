@@ -9,6 +9,7 @@ import { loadVerifiedLovemallImage, verifiedLovemallImageUrl, MAX_BATCH_IMAGE_BY
 import { designateLovemall, evaluateLovemallPublication, lovemallCatalogIdentities, lovemallVerificationKey, validLovemallVerification, type LovemallVerification } from "@/lib/lovemallPublishGuard";
 import { supplierAvailabilityKey } from "@/lib/adminSupplierAvailability";
 import { publicDescription } from "@/lib/productDescription";
+import { MISC_ROOT, makeMiscRootProof, miscRootProofKey, validMiscRootProof } from "@/lib/lovemallCategory";
 const MAX_PRODUCTS=5, MAX_IMAGES=20;
 const HIGH_WATER_KEY="admin:lovemall-import:sku-high-water:v1";
 const HISTORICAL_HIGH_WATER=522;
@@ -85,7 +86,8 @@ export async function commitVerifiedLovemallImport(input:unknown,token:string){
         if(!validLovemallVerification(receipt))throw Error("RECEIPT");
         const key=lovemallVerificationKey(product.id),value=JSON.stringify(receipt);
         const availability={v:1,productId:product.id,supplierNo:r.sourceNo,checkedAt:r.checkedAt,state:"CLEAR"};
-        await tx.setting.createMany({data:[{key,value},{key:supplierAvailabilityKey(product.id),value:JSON.stringify(availability)}]});
+        await tx.setting.createMany({data:[{key,value},{key:supplierAvailabilityKey(product.id),value:JSON.stringify(availability)},
+          ...(r.categorySlug===MISC_ROOT?[{key:miscRootProofKey(product.id),value:makeMiscRootProof(attestation,r.sourceCategory,r.sourceUrl)}]:[])]});
         await tx.importJob.create({data:{source:"lovemall",sourceId:product.sourceId!,sourceUrl:url,status:"DONE",rawTitle:r.name,koTitle:r.name,imageCount:assets.length,productId:product.id}});
         await tx.auditLog.create({data:{actorId:admin.id,actorName:(admin.companyName||admin.email).slice(0,120),actorRole:admin.role,action:"PRODUCT_IMPORT",target:"product",targetId:product.id,summary:(r.name+" 러브몰 검수 완료 신규 숨김 등록").slice(0,300),meta:JSON.stringify({state:"HIDDEN",sku:row.sku,receipt,rightsConfirmed:true,rawSupplierSource:r.sourceUrl,sourceCategory:r.sourceCategory,margin:row.margin,net:row.net,pricePolicy:row.pricePolicy,targetWholesale:row.targetWholesale,retailEqual:row.retailEqual,paidCost:row.paidCost,wholesale:row.wholesale,assets:assets.map(a=>({kind:a.kind,bytes:a.bytes,sha256:a.originalSha256}))})}});
         inserted.push({id:product.id,sku:row.sku,sourceNo:r.sourceNo});
@@ -100,6 +102,10 @@ export async function commitVerifiedLovemallImport(input:unknown,token:string){
         const rec=await tx.setting.findUniqueOrThrow({where:{key:lovemallVerificationKey(id)}});
         const a=await tx.setting.findUniqueOrThrow({where:{key:supplierAvailabilityKey(id)}});
         const proof=JSON.parse(rec.value);
+        if(r.categorySlug===MISC_ROOT){
+          const root=await tx.setting.findUniqueOrThrow({where:{key:miscRootProofKey(id)}});
+          if(!validMiscRootProof(root.value,proof,p.sourceId))throw Error("VERIFY");
+        }
         if((r.optionPolicy==="SIZE"?proof.v!==3:(row.pricePolicy==="RETAIL_CAP"?proof.v!==2:proof.v!==1))||!validLovemallVerification(proof)||!evaluateLovemallPublication(p,after,proof,a.value).ready||p.status!=="HIDDEN"||p.publishRequestedAt||p.stock!==0||p.trackStock||p.categorySlug!==r.categorySlug||p.categories.length!==1||p.categories[0].categorySlug!==r.categorySlug||p.assets.length!==r.mainImages.length+r.detailImages.length||publicDescription(p.description,true).includes("공급가:"))throw Error("VERIFY");
         for(const [kind,urls] of [["MAIN",r.mainImages],["DETAIL",r.detailImages]] as const){
           const assets=p.assets.filter(a=>a.kind===kind).sort((a,b)=>a.sortOrder-b.sortOrder);

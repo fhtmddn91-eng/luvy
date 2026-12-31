@@ -5,6 +5,7 @@ import { hasSupplierLinkPilot, pilotSupplierLink, SUPPLIER_LINK_PILOT_MARKER } f
 import { parseSupplierAvailability, supplierAvailabilityKey, validCheckedAt, validSupplierNo } from "@/lib/adminSupplierAvailability";
 import { detailProductName } from "@/lib/productNameCorrection";
 import { calculateLovemallPricing, isRestrictedLovemallExceptionName } from "@/lib/lovemallPricing";
+import { MISC_ROOT, miscRootProofKey, makeLovemallCategoryGate, validLovemallMembership, validMiscRootProof } from "@/lib/lovemallCategory";
 
 import { calculateLovemallSizes, type SizeProof, type LovemallSizePricing } from "@/lib/lovemallSizePricing";
 
@@ -180,14 +181,14 @@ export function evaluateLovemallPublication(
 }
 
 const productQuery = {
-  include: { priceTiers: { orderBy: { id: "asc" as const } }, options: { orderBy: { id: "asc" as const } } },
+  include: { priceTiers: { orderBy: { id: "asc" as const } }, options: { orderBy: { id: "asc" as const } }, categories: {orderBy:{categorySlug:"asc" as const}} },
 };
 export async function readLovemallReview(tx: Prisma.TransactionClient, id: string, proposal?: LovemallVerification) {
   const product = await tx.product.findUnique({ where: { id }, ...productQuery });
   if (!product || !isLovemallScoped(product)) return null;
   const [catalog, settings] = await Promise.all([
     lovemallCatalogIdentities(tx),
-    tx.setting.findMany({ where: { key: { in: [lovemallVerificationKey(id), supplierAvailabilityKey(id)] } } }),
+    tx.setting.findMany({ where: { key: { in: [lovemallVerificationKey(id), supplierAvailabilityKey(id), ...(product.categorySlug===MISC_ROOT?[miscRootProofKey(id)]:[])] } } }),
   ]);
   const raw = settings.find(s => s.key === lovemallVerificationKey(id))?.value;
   const availabilityRaw = settings.find(s => s.key === supplierAvailabilityKey(id))?.value;
@@ -195,19 +196,14 @@ export async function readLovemallReview(tx: Prisma.TransactionClient, id: strin
   const review = evaluateLovemallPublication(product, catalog, proposal ?? previous, availabilityRaw);
   // The new size receipt never bypasses the active leaf and membership criteria
   // used by the verified importer and bulk review when requested singly.
-  if ((proposal ?? previous)?.v === 3) {
-    const [categories, memberships] = await Promise.all([
-      tx.category.findMany(),
-      tx.productCategory.findMany({where:{productId:id}}),
-    ]);
-    const bySlug = new Map(categories.map(c=>[c.slug,c]));
-    const validLeaf=(slug:string)=>{
-      const c=bySlug.get(slug);
-      return !!c?.active && !!c.parentSlug && bySlug.get(c.parentSlug)?.active===true &&
-        !categories.some(x=>x.active&&x.parentSlug===slug);
-    };
-    if (!validLeaf(product.categorySlug) || !memberships.some(c=>c.categorySlug===product.categorySlug) ||
-        memberships.some(c=>!validLeaf(c.categorySlug))) {
+  if ((proposal ?? previous)?.v === 3 || product.categorySlug === MISC_ROOT || product.categories.some(c=>c.categorySlug===MISC_ROOT)) {
+    const categories = await tx.category.findMany();
+    const memberships = product.categories;
+    const categoryGate=makeLovemallCategoryGate(categories);
+    const receipt=proposal??previous;
+    const rootProof=settings.find(s=>s.key===miscRootProofKey(id))?.value;
+    const allowMiscRoot=!!receipt&&receipt.productId===id&&validMiscRootProof(rootProof,receipt,product.sourceId);
+    if (!validLovemallMembership(product.categorySlug,memberships,categoryGate,allowMiscRoot)) {
       review.ready=false; review.reasons.push("활성 세부 카테고리 및 신규 사이즈 분류 확인 필요");
     }
   }
