@@ -5,6 +5,7 @@ import { productListWhere } from "@/lib/adminProductList";
 import { ADMIN_CATALOG_MAX_ROWS } from "@/lib/catalogCapacity";
 import { parseSupplierAvailability, supplierAvailabilityKey, supplierRestockReceipt } from "@/lib/adminSupplierAvailability";
 import { BLOCKING_TRANSLATE_STATUSES } from "@/lib/productPublishGate";
+import { MISC_ROOT, miscRootProofKey, makeLovemallCategoryGate, validMiscRootProof, validLovemallMembership } from "@/lib/lovemallCategory";
 import {
   evaluateLovemallPublication, exactLovemallLink, isLovemallScoped, lovemallCatalogIdentities, lovemallSourceClaims,
   lovemallVerificationKey, parseLovemallVerification,
@@ -34,15 +35,12 @@ export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: 
         assets: { select: { kind: true, url: true, translateStatus: true }, orderBy: { id: "asc" } } },
     }),
   ]);
-  const keys = products.flatMap(p => [lovemallVerificationKey(p.id), supplierAvailabilityKey(p.id)]);
+  const keys = products.flatMap(p => [lovemallVerificationKey(p.id), supplierAvailabilityKey(p.id),
+    ...(p.categorySlug===MISC_ROOT?[miscRootProofKey(p.id)]:[])]);
   const settings = keys.length ? await tx.setting.findMany({ where: { key: { in: keys } } }) : [];
   const byKey = new Map(settings.map(s => [s.key, s.value]));
   const catBySlug = new Map(categories.map(c => [c.slug, c]));
-  const activeParents = new Set(categories.filter(c => c.active && c.parentSlug).map(c => c.parentSlug));
-  const validLeaf = (slug: string) => {
-    const c = catBySlug.get(slug);
-    return !!c?.active && !!c.parentSlug && catBySlug.get(c.parentSlug)?.active === true && !activeParents.has(slug);
-  };
+  const categoryGate = makeLovemallCategoryGate(categories);
   // Pre-index exactly the three catalog comparisons used by the existing gate.
   // For each product, passing their union includes every possible conflicting
   // source, SKU and same-name row (including active and non-supplier records).
@@ -81,8 +79,9 @@ export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: 
     if (raw !== undefined && !receipt) reasons.push("기존 도매처 검수 기록 검토 필요");
     if (receipt && Date.parse(receipt.checkedAt) > now + 60_000) reasons.push("도매처 검수시각 재확인 필요");
     if (p.publishRequestedAt) reasons.push("기존 판매 요청 재확인 필요");
-    if (!validLeaf(p.categorySlug) || !p.categories.some(c => c.categorySlug === p.categorySlug) ||
-        p.categories.some(c => !validLeaf(c.categorySlug))) reasons.push("활성 세부 카테고리 확인 필요");
+    const rootProof=p.categorySlug===MISC_ROOT?byKey.get(miscRootProofKey(p.id)):undefined;
+    const allowMiscRoot=!!receipt&&receipt.productId===p.id&&validMiscRootProof(rootProof,receipt,p.sourceId);
+    if (!validLovemallMembership(p.categorySlug,p.categories,categoryGate,allowMiscRoot)) reasons.push("활성 세부 카테고리 확인 필요");
     if (!p.image.trim() || !p.assets.some(a => a.kind === "MAIN" && a.url.trim()) ||
         !p.assets.some(a => a.kind === "DETAIL" && a.url.trim())) reasons.push("대표·상세 이미지 확인 필요");
     if (p.assets.some(a => a.translateStatus && BLOCKING_TRANSLATE_STATUSES.includes(a.translateStatus)))
@@ -91,7 +90,7 @@ export async function hiddenReviewSnapshot(tx: Prisma.TransactionClient, query: 
     const ready = reasons.length === 0;
     const relevantCategories = p.categories.map(c => [catBySlug.get(c.categorySlug), catBySlug.get(catBySlug.get(c.categorySlug)?.parentSlug ?? "")]);
     // Fingerprint never leaves the server except inside a signed, opaque per-row hash.
-    const fingerprint = ready ? createHash("sha256").update(JSON.stringify([p, raw, availability, relevantCategories])).digest("hex") : undefined;
+    const fingerprint = ready ? createHash("sha256").update(JSON.stringify([p, raw, availability, relevantCategories,...(p.categorySlug===MISC_ROOT?[rootProof]:[])])).digest("hex") : undefined;
     reviews.set(p.id, { ready, reasons: [...new Set(reasons)], ...(receipt ? { checkedAt: receipt.checkedAt } : {}), fingerprint });
     if (ready) {
       verifiedIds.push(p.id);
