@@ -15,6 +15,7 @@ import {publicDescription} from "@/lib/productDescription";
 import {loadVerifiedLovemallImage,verifiedLovemallImageUrl} from "@/lib/import/lovemallBatchImages";
 import type {VerifiedLovemallInput} from "@/lib/import/lovemallBatchPlan";
 import { optionUnitPrice } from "@/lib/options";
+import { miscRootProofKey } from "@/lib/lovemallCategory";
 import sharp from "sharp";
 const source=(id:string)=>"https://0625.co.kr/product/detail.html?product_no="+id;
 const item=(id:string,policy:"NONE"|"GENERAL_ONLY"="GENERAL_ONLY"):VerifiedLovemallInput=>({sourceNo:id,sourceUrl:source(id),name:"QA batch "+id,rawSupply:9500,recommendedRetail:27900,sourceCategory:"코스튬",categorySlug:"batch-leaf",optionPolicy:policy,checkedAt:new Date().toISOString(),available:true,rightsConfirmed:true,mainImages:["https://0625.co.kr/web/product/qa-"+id+".png"],detailImages:["https://ecimg.cafe24img.com/pg128b78942755025/lc0625/web/upload/qa-"+id+".png"]});
@@ -243,6 +244,54 @@ describe.skipIf(!config.ok)("isolated PostgreSQL verified hidden import",()=>{
   expect(pub.eligible.map(x=>x.id)).toEqual([id]);
   const bulk=await db.$transaction(tx=>applyBulkBatch(tx,pub.batches[0].token,{id:"QA",role:"ADMIN",companyName:"QA",email:"qa@example.invalid"},Date.now()),{isolationLevel:"Serializable"});
   expect(bulk.published).toEqual([id]);expect(await db.product.findUniqueOrThrow({where:{id},include:{options:true,priceTiers:true}})).toEqual({...before,status:"ACTIVE"});
+ });
+ it("direct miscellaneous root: persisted classification proof, verified hidden, single and bulk gates; no change to old records",async()=>{
+  await db.category.create({data:{slug:"miscellaneous",name:"QA misc root"}});
+  const data={...item("810095","NONE"),name:"QA direct misc",sourceCategory:"기타용품",categorySlug:"miscellaneous",sourceUrl:"https://0625.co.kr/product/qa/810095/category/83/display/1/"};
+  const prior=await db.product.findMany({orderBy:{id:"asc"}});
+  const before=await counts();
+  const p=await preview([data]);
+  expect(p.readyCount).toBe(1);expect(await counts()).toEqual(before);
+  for(const patch of [{sourceCategory:"SM"},{sourceUrl:source("810095")},{sourceUrl:data.sourceUrl.replace("/83/","/73/")},{categorySlug:"batch-parent"},{rightsConfirmed:false},{available:false}]){
+   const f=await preview([{...data,...patch}]);expect(f.readyCount).toBe(0);
+  }
+  mockImages();const r=await commitVerifiedLovemallImport([data],p.token);if(!("saved" in r))throw Error(r.error);
+  expect(r.saved).toBe(1);const id=r.inserted[0].id;
+  const x=await db.product.findUniqueOrThrow({where:{id},include:{categories:true,priceTiers:true,options:true,assets:true}});
+  expect(x).toMatchObject({status:"HIDDEN",sourceId:"lovemall:810095",categorySlug:"miscellaneous",basePrice:data.recommendedRetail,stock:0,trackStock:false,categories:[{categorySlug:"miscellaneous"}],options:[]});
+  expect(x.assets).toHaveLength(2);
+  expect(await db.product.findMany({where:{id:{not:id}},orderBy:{id:"asc"}})).toEqual(prior);
+  const root=await db.setting.findUniqueOrThrow({where:{key:miscRootProofKey(id)}});
+  expect(JSON.parse(root.value)).toMatchObject({productId:id,supplierNo:"810095",sourceCategory:"기타용품",categorySlug:"miscellaneous",sourceUrl:data.sourceUrl});
+  const eligible=async()=>{const q=await db.$transaction(tx=>createBulkPreview(tx,{q:"",status:"ALL",mode:"ids",ids:[id],target:"ACTIVE"},"QA",Date.now()),{isolationLevel:"RepeatableRead"});return q.eligible.length;};
+  expect((await readLovemallReview(db,id))?.review.ready).toBe(true);expect(await eligible()).toBe(1);
+  const proof=await db.setting.findUniqueOrThrow({where:{key:lovemallVerificationKey(id)}});
+  // Missing or copied classification receipt and additional category never permit sale.
+  await db.setting.delete({where:{key:root.key}});
+  expect((await readLovemallReview(db,id))?.review.ready).toBe(false);expect(await eligible()).toBe(0);
+  expect(await requestLovemallPublication(id)).toMatchObject({state:"pending"});
+  await db.setting.create({data:{key:root.key,value:JSON.stringify({...JSON.parse(root.value),productId:"other"})}});
+  expect((await readLovemallReview(db,id))?.review.ready).toBe(false);expect(await eligible()).toBe(0);
+  await db.setting.update({where:{key:root.key},data:{value:root.value}});
+  await db.productCategory.create({data:{productId:id,categorySlug:"batch-leaf"}});
+  expect((await readLovemallReview(db,id))?.review.ready).toBe(false);expect(await eligible()).toBe(0);
+  await db.product.update({where:{id},data:{categorySlug:"batch-leaf"}});
+  expect((await readLovemallReview(db,id))?.review.ready).toBe(false);expect(await eligible()).toBe(0);
+  await db.product.update({where:{id},data:{categorySlug:"miscellaneous"}});
+  await db.productCategory.delete({where:{productId_categorySlug:{productId:id,categorySlug:"batch-leaf"}}});
+  await db.category.create({data:{slug:"misc-qa-inactive-child",name:"QA child",parentSlug:"miscellaneous",active:false}});
+  expect((await readLovemallReview(db,id))?.review.ready).toBe(false);expect(await eligible()).toBe(0);
+  await db.category.delete({where:{slug:"misc-qa-inactive-child"}});
+  await db.category.update({where:{slug:"miscellaneous"},data:{active:false}});
+  expect((await readLovemallReview(db,id))?.review.ready).toBe(false);expect(await eligible()).toBe(0);
+  await db.category.update({where:{slug:"miscellaneous"},data:{active:true}});
+  // Ordinary time expiry is still not a hold.
+  await db.setting.update({where:{key:proof.key},data:{value:JSON.stringify({...JSON.parse(proof.value),checkedAt:new Date(Date.now()-48*3600e3).toISOString()})}});
+  expect((await readLovemallReview(db,id))?.review.ready).toBe(true);expect(await eligible()).toBe(1);
+  expect((await db.product.findUniqueOrThrow({where:{id}})).status).toBe("HIDDEN");
+  // Explicit synthetic operator action only; no auto publication.
+  expect(await requestLovemallPublication(id)).toMatchObject({state:"active"});
+  expect((await db.product.findUniqueOrThrow({where:{id}})).status).toBe("ACTIVE");
  });
  it("actual 3,000-row catalogue imports five and preserves all existing identities",async()=>{
    const start=await db.product.count();const rows=Array.from({length:3000-start},(_,i)=>({id:"capacity-"+i,name:"CAPACITY QA "+i,brand:"QA",sku:"C"+i,description:"no source",categorySlug:"batch-leaf",basePrice:0,status:i%2?"HIDDEN":"ACTIVE"}));
