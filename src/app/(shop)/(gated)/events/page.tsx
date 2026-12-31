@@ -39,18 +39,7 @@ export default async function EventsPage() {
       <p className="mb-8 mt-1 text-[14px] text-muted">지금 진행 중인 혜택과 테마 기획전을 확인하세요.</p>
 
       {/* 상시 혜택 배너 */}
-      <section className="grid gap-3 sm:grid-cols-2">
-        <div className="flex items-center gap-4 rounded-2xl bg-gradient-to-br from-brand-50 to-brand-100 p-6">
-          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/80 text-brand-500">
-            <Icon name="gift" className="h-6 w-6" strokeWidth={1.8} />
-          </span>
-          <div>
-            <p className="text-[16px] font-extrabold text-ink">신규 가입 시 10,000P 즉시 지급</p>
-            <p className="mt-0.5 text-[13px] text-ink-soft">
-              첫 주문부터 사용 가능한 웰컴 포인트 — 승인 완료 시 자동 지급됩니다.
-            </p>
-          </div>
-        </div>
+      <section className="grid gap-3">
         <div className="flex items-center gap-4 rounded-2xl bg-gradient-to-br from-[#F3EFFB] to-[#E7DFF7] p-6">
           <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/80 text-brand-500">
             <Icon name="download" className="h-6 w-6" strokeWidth={1.8} />
