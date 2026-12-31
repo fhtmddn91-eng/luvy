@@ -11,7 +11,8 @@ export function VerifiedLovemallImport(){
  return <details className="border border-hairline bg-white" data-testid="verified-lovemall-import">
  <summary className="cursor-pointer px-5 py-4 text-sm font-bold">러브몰 검수 완료 상품 숨김 일괄등록</summary>
  <div className="border-t border-hairline px-5 py-5 space-y-3">
- <p className="text-sm">원본 가격·옵션·공급·이미지 사용권·세부 분류를 확인한 신규 상품의 검수 JSON을 1~5개씩 넣으세요. 특별공급·제한 브랜드·중복·불명확한 상품은 제외합니다. 목표 순마진 15% 도매가가 원본 권장가를 초과할 때만 100원 단위로 원본 권장가 이내의 최고 도매가를 적용하며, 순이익이 양수일 때만 등록합니다. 기존 상품은 수정하지 않으며 자동 판매 전환은 없습니다.</p>
+ <p className="text-sm">원본 가격·옵션·공급·이미지 사용권·정확한 분류를 확인한 신규 상품의 검수 JSON을 1~5개씩 넣으세요. 특별공급·제한 브랜드·중복·불명확한 상품은 제외합니다. 목표 순마진 15% 도매가가 원본 권장가를 초과할 때만 100원 단위로 원본 권장가 이내의 최고 도매가를 적용하며, 순이익이 양수일 때만 등록합니다. 기존 상품은 수정하지 않으며 자동 판매 전환은 없습니다.</p>
+ <p className="text-xs">향수·오락용품의 기타용품 대분류는 하위 분류 없이 직접 등록할 수 있습니다. sourceCategory는 기타용품, categorySlug는 miscellaneous, sourceUrl은 러브몰 기타용품 목록의 실제 원본 링크(category/83/display/1/)를 사용하세요. 다른 대분류는 기존과 같이 세부 카테고리가 필요합니다.</p>
  <p className="text-xs">사이즈는 단일 원본 축과 패키지 구성이 확인된 경우만 지원합니다. optionPolicy: SIZE, sizeProof: &#123;axis, singleAxisConfirmed: true, packageCompositionConfirmed: true, options: [&#123;label, additionalSupply, selectedRawSupply, available: true&#125;]&#125;. 각 옵션의 실제 선택 공급가를 직접 확인하세요. 하나라도 확인되지 않으면 상품 전체를 보류합니다.</p>
  <label className="block text-xs font-semibold" htmlFor="verified-lovemall-payload">원본 검수 목록 JSON</label>
  <textarea id="verified-lovemall-payload" className="block w-full border p-2 font-mono text-xs" rows={6} value={raw} disabled={pending} onChange={e=>{setRaw(e.target.value);setPreview(null);setMessage("");}} placeholder='[{"sourceNo":"...","sourceUrl":"https://0625.co.kr/...","...":"..."}]'/>
